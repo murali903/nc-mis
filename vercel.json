@@ -1,4 +1,5 @@
 {
+  "outputDirectory": "v2/web",
   "functions": {
     "api/index.py": {
       "includeFiles": "v2/{server,web}/**",
