@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from decimal import Decimal
 
-from . import db, indents as ind_svc, pos as po_svc
+from . import core, db, indents as ind_svc, pos as po_svc
 from .core import Ctx, NotFound, json_list, num, setting, today
 from .domain import approvals, model, visibility
 from .domain.hierarchy import chain_above, everyone_below, is_above
@@ -390,8 +390,8 @@ def dashboard(ctx: Ctx) -> dict:
             r["actor"] = name(ctx, r.pop("actor_id")) or "System"
             r["ref"] = numbers.get(r["entity_id"])
     import datetime as _dt
-    month = _dt.datetime.now().strftime("%Y-%m")
-    month_ago = (_dt.datetime.now() - _dt.timedelta(days=30)).strftime("%Y-%m-%d")
+    month = core.ist().strftime("%Y-%m")
+    month_ago = (core.ist() - _dt.timedelta(days=30)).strftime("%Y-%m-%d")
     grns = list_grns(ctx)
     live_po = [p for p in pos if p["status"] not in ("draft", "cancelled")]
     more = {"completed_indents": sum(1 for i in indents if i["status"] == "completed"),
@@ -475,7 +475,7 @@ def reports(ctx: Ctx) -> dict:
             k = (i["site_id"], x["description"].strip().lower(), x["unit"])
             c = cons.setdefault(k, {"site_id": i["site_id"], "site": i["site"], "description": x["description"].strip(), "unit": x["unit"], "asked": 0, "received": 0, "indents": 0})
             c["asked"] += num(x["quantity"]); c["received"] += num(x["received"]) + num(x["dispatched"]); c["indents"] += 1
-    now = dt.datetime.now()
+    now = core.ist()
     aging = []
     for i in inds:
         if i["status"] in ("completed", "rejected", "draft"):

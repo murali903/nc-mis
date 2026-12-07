@@ -215,12 +215,20 @@ def reports(request: Request):
 
 @app.get("/api/org")
 def org(request: Request):
-    return read(request, views.org)
+    def go(ctx: Ctx):
+        if not ctx.me.can(model.ADMIN):
+            raise Forbidden("The people list is for administrators")
+        return views.org(ctx)
+    return read(request, go)
 
 
 @app.get("/api/structure-check")
 def structure(request: Request):
-    return read(request, lambda ctx: {"problems": admin.structure_report(ctx)})
+    def go(ctx: Ctx):
+        if not ctx.me.can(model.ADMIN):
+            raise Forbidden("This check is for administrators")
+        return {"problems": admin.structure_report(ctx)}
+    return read(request, go)
 
 
 @app.get("/api/events")

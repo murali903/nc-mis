@@ -132,12 +132,20 @@ def _ctx_for_token(conn, token: str) -> Ctx:
 
 
 # --------------------------------------------------------------------------- helpers
+_IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
+
+
+def ist() -> dt.datetime:
+    """Current time in India (the servers run on UTC), without a time zone attached."""
+    return dt.datetime.now(_IST).replace(tzinfo=None)
+
+
 def now() -> str:
-    return dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return ist().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def today() -> dt.date:
-    return dt.date.today()
+    return ist().date()
 
 
 def num(v) -> Decimal:

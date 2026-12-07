@@ -261,7 +261,9 @@ class Journey(unittest.TestCase):
         i = self.indent("site1", "GCB")
         self.refused("proc", "POST", "/indents", json={"site_id": self.site("GCB"), "items": []})            # not allowed to raise indents
         self.refused("site1", "POST", "/pos", json={"site_id": self.site("GCB")})
-        self.refused("site1", "GET", "/admin/org") if False else None
+        self.refused("site1", "GET", "/org")                                                                 # the people list is for admins
+        self.refused("store1", "GET", "/structure-check")
+        self.assertEqual(self.call("admin", "GET", "/org").status_code, 200)
         self.refused("site1", "POST", "/admin/users", json={"name": "x"})
         self.refused("store1", "POST", "/indents", json={"site_id": self.site("VZG"), "items": []})         # not assigned to that site
         self.refused("site2", "GET", "/indents/" + i["id"])                                                  # a site engineer elsewhere cannot see it
