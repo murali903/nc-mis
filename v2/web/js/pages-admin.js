@@ -1,4 +1,4 @@
-import { h, icon, mount, GET, POST, PUT, DEL, badge, fdate, fdatetime, ago, num, inr, field, select, section, empty, pageHead, kv, listTable, modal, confirmBox, run, toast, statusLabel, plural } from './lib.js';
+import { h, icon, mount, GET, POST, PUT, DEL, badge, fdate, fdatetime, ago, num, inr, field, select, section, empty, pageHead, kv, listTable, modal, confirmBox, run, toast, statusLabel, plural, periodPicker, PERIODS } from './lib.js';
 import { S, can, loadLookups } from './state.js';
 import { donut, hbars, columns, funnel, compact, STATUS_COLOR } from './charts.js';
 
@@ -55,8 +55,23 @@ export function budgetCard(rows) {
       h('div', { class: 'nums' }, h('strong', null, inr(b.committed + b.local)), h('small', null, 'of ' + inr(b.budget) + ' · ' + pct + '%' + (over ? ' · over budget' : ''))));
   }));
 }
+// The period narrows the figures and charts; decisions waiting and indent ageing are always shown in full.
 async function reports() {
-  const [r, bud] = await Promise.all([GET('/reports'), GET('/budgets').catch(() => [])]);
+  const box = h('div');
+  const show = async (v) => {
+    const [a, b] = v.range;
+    box.style.opacity = '0.6';
+    try { mount(box, await reportsBody(a || b ? '?from=' + a + '&to=' + b : '', v, picker)); } finally { box.style.opacity = ''; }
+  };
+  const picker = periodPicker((v) => { show(v).catch(() => {}); }, { remember: 'reports', label: 'Report period' });
+  await show(picker.value());
+  return box;
+}
+
+async function reportsBody(q, period, picker) {
+  const [a, b] = period.range;
+  const span = !period.key ? 'All time' : period.key === 'custom' ? (a ? fdate(a) : 'Start') + ' to ' + (b ? fdate(b) : 'today') : (PERIODS.find((p) => p[0] === period.key) || [, ''])[1] + ' (' + fdate(a) + ' to ' + fdate(b) + ')';
+  const [r, bud] = await Promise.all([GET('/reports' + q), GET('/budgets').catch(() => [])]);
   const st = Object.entries(r.indents_by_status).map(([k, v]) => [statusLabel(k), v]);
   const stColors = Object.keys(r.indents_by_status).map((k) => STATUS_COLOR[k] || '#aab1bb');
   const pst = r.po_by_status.map(([k, v]) => [statusLabel(k), v]), pstColors = r.po_by_status.map(([k]) => STATUS_COLOR[k] || '#aab1bb');
@@ -64,9 +79,10 @@ async function reports() {
   const kpi = (label, value, sub, ic) => h('div', { class: 'stat' }, h('div', { class: 'label' }, icon(ic, 15), label), h('div', { class: 'value' }, value), sub ? h('div', { class: 'sub' }, sub) : null);
   const totalPo = r.po_by_vendor.reduce((a, x) => a + x[1], 0);
   return h('div', null, pageHead('Reports', 'What you can see in your part of the company.', h('button', { class: 'btn', onclick: () => window.print() }, icon('printer', 16), 'Print or save as PDF')),
-    h('div', { class: 'print-head' }, h('img', { src: 'img/navya-logo.png', alt: '' }), h('div', null, h('b', null, 'Navya Constructions'), h('div', null, 'Navya Procure report'))),
+    h('div', { class: 'print-head' }, h('img', { src: 'img/navya-logo.png', alt: '' }), h('div', null, h('b', null, 'Navya Constructions'), h('div', null, 'Navya Procure report'), h('div', null, 'Period: ' + span))),
+    h('div', { class: 'toolbar period-bar no-print' }, h('span', { class: 'muted small' }, 'Report period'), picker, period.key ? h('span', { class: 'muted small' }, 'Waiting on a decision and indent ageing always show everything open.') : null),
     h('div', { class: 'stats' }, kpi('Purchase orders raised', inr(totalPo), plural(r.po_by_vendor.length, 'vendor'), 'cart'), kpi('Waiting on a decision', r.pending.length, null, 'alert'),
-      kpi('Damaged or rejected receipts', r.flagged_receipts.length, null, 'package'), kpi('Local purchases', inr(r.local_purchase_total), 'approved and pending', 'bag')),
+      kpi('Damaged or rejected receipts', r.flagged_receipts.length, null, 'package'), kpi('Local purchases', inr(r.local_purchase_total), period.key ? 'in the period, approved and pending' : 'approved and pending', 'bag')),
     h('div', { class: 'grid two' }, section('Indents by status', donut({ data: st, colors: stColors, center: [st.reduce((a, x) => a + x[1], 0), 'indents'] })),
       section('From request to receipt', funnel({ data: r.funnel })),
       section('Purchase order value by month', columns({ data: r.po_by_month.map(([k, v]) => [month(k), v]), format: compact })),

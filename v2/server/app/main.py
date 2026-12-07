@@ -288,13 +288,17 @@ def lookups(request: Request):
 
 @app.get("/api/dashboard")
 def dashboard(request: Request, from_: str = Query("", alias="from"), to: str = ""):
-    day = lambda v: v if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v or "") else ""
-    return read(request, lambda ctx: views.dashboard(ctx, day(from_), day(to)))
+    return read(request, lambda ctx: views.dashboard(ctx, _day_arg(from_), _day_arg(to)))
+
+
+def _day_arg(v: str) -> str:
+    """A 'YYYY-MM-DD' query value, or '' for anything else."""
+    return v if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v or "") else ""
 
 
 @app.get("/api/reports")
-def reports(request: Request):
-    return read(request, views.reports)
+def reports(request: Request, from_: str = Query("", alias="from"), to: str = ""):
+    return read(request, lambda ctx: views.reports(ctx, _day_arg(from_), _day_arg(to)))
 
 
 @app.get("/api/org")

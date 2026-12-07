@@ -525,12 +525,28 @@ def dashboard(ctx: Ctx, frm: str = "", to: str = "") -> dict:
 COMMITTED = ("issued", "partially_fulfilled", "fulfilled", "closed")
 
 
-def reports(ctx: Ctx) -> dict:
+def _within(frm: str, to: str):
+    """A test for 'this stored time falls in the period' (India days; an empty end is open)."""
+    def test(stamp) -> bool:
+        if not frm and not to:
+            return True
+        d = _day(stamp)
+        return bool(d) and (not frm or d >= frm) and (not to or d <= to)
+    return test
+
+
+def reports(ctx: Ctx, frm: str = "", to: str = "") -> dict:
+    """frm and to narrow the figures to indents raised, orders issued, receipts and bills in the period. What is
+    still waiting (pending decisions, indent ageing) is always shown in full."""
     conn, cid = ctx.conn, ctx.company_id
     if not any(ctx.me.can(x) for x in (model.INDENT_APPROVE, model.PO_APPROVE, model.PO_CLOSE, model.ADMIN)):
         raise core.Forbidden("Reports are for approvers, the procurement manager and administrators")
     visible_i = {i["id"]: i for i in list_indents(ctx)}
     visible_p = {p["id"]: p for p in list_pos(ctx) if p["status"] not in ("cancelled", "draft")}
+    within = _within((frm or "")[:10], (to or "")[:10])
+    all_i, all_p = visible_i, visible_p
+    visible_i = {k: i for k, i in all_i.items() if within(i["submitted_at"] or i["created_at"])}
+    visible_p = {k: p for k, p in all_p.items() if within(p["issued_at"] or p["created_at"])}
     by_status = {}
     for i in visible_i.values():
         by_status[i["status"]] = by_status.get(i["status"], 0) + 1
@@ -549,14 +565,14 @@ def reports(ctx: Ctx) -> dict:
         m = (p["issued_at"] or p["created_at"] or "")[:7]
         month[m] = month.get(m, 0) + p["total"]
     pending = []
-    for i in visible_i.values():
+    for i in all_i.values():
         if i["status"] == "pending_approval":
             pending.append({"kind": "Indent", "id": i["id"], "number": i["number"], "since": i["submitted_at"], "waiting_on": i["waiting_on_name"], "site": i["site"], "link": "#/indents/" + i["id"]})
-    for p in visible_p.values():
+    for p in all_p.values():
         if p["status"] == "pending_approval":
             pending.append({"kind": "Purchase order", "id": p["id"], "number": p["number"], "since": p["updated_at"], "waiting_on": p["waiting_on_name"], "site": p["site"], "link": "#/pos/" + p["id"]})
-    flagged = [g for g in list_grns(ctx) if g["flagged"] and not g["reversed_at"]]
-    lp_total = sum(x["total"] for x in list_lps(ctx) if x["status"] != "rejected")
+    flagged = [g for g in list_grns(ctx) if g["flagged"] and not g["reversed_at"] and within(g["received_at"])]
+    lp_total = sum(x["total"] for x in list_lps(ctx) if x["status"] != "rejected" and within(x["bill_date"] or x["created_at"]))
     inds = list(visible_i.values())
     by_month_i = {}
     for i in inds:
@@ -588,7 +604,7 @@ def reports(ctx: Ctx) -> dict:
             c["asked"] += num(x["quantity"]); c["received"] += num(x["received"]) + num(x["dispatched"]); c["indents"] += 1
     now = core.ist()
     aging = []
-    for i in inds:
+    for i in all_i.values():
         if i["status"] in ("completed", "rejected", "draft"):
             continue
         born = dt.datetime.fromisoformat((i["submitted_at"] or i["created_at"]).replace(" ", "T"))
