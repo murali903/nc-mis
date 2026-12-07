@@ -73,7 +73,7 @@ def receive(ctx: Ctx, data: dict) -> dict:
         if cond != "good":
             flagged = True
             if not note:
-                raise RuleError("%s: describe what is wrong with the %s material" % (item["description"], cond))
+                raise RuleError("%s: describe what is wrong with the %s material" % (item["description"], {"partially_damaged": "partly damaged"}.get(cond, cond)))
         lines.append((item, q, cond, note))
     if not lines:
         raise RuleError("Enter a quantity for at least one item")
