@@ -107,9 +107,12 @@ async function dashboard() {
 
 async function approvals() {
   const d = await GET('/dashboard'), w = d.waiting;
-  const cardFor = (title, rows, cols, base) => section(title + ' (' + rows.length + ')', rows.length ? listTable({ columns: cols, rows, onRow: (r) => { location.hash = base + r.id; } }) : h('p', { class: 'muted' }, 'Nothing waiting'));
+  const opts = (rows, k) => [...new Set(rows.map((r) => r[k]).filter(Boolean))].sort().map((v) => [v, v]);
+  const cardFor = (title, rows, cols, base, extra = []) => section(title + ' (' + rows.length + ')', rows.length ? listTable({ columns: cols, rows, onRow: (r) => { location.hash = base + r.id; },
+    searchKeys: ['number', 'site', 'creator', 'vendor', 'vendor_name', 'recorded_by', 'first_item'],
+    filters: [{ key: 'site', label: 'All sites', options: opts(rows, 'site') }, ...extra.map(([k, l]) => ({ key: k, label: l, options: opts(rows, k) }))] }) : h('p', { class: 'muted' }, 'Nothing waiting'));
   return h('div', null, pageHead('My approvals', 'Items awaiting your decision. They are routed to you by your position in the reporting line.'),
-    cardFor('Indents', w.indents, indentCols([{ key: 'creator', label: 'Raised by' }]), '#/indents/'),
-    cardFor('Purchase orders', w.pos, [...poCols(), { key: 'creator', label: 'Raised by' }], '#/pos/'),
+    cardFor('Indents', w.indents, indentCols([{ key: 'creator', label: 'Raised by' }]), '#/indents/', [['priority', 'All priorities']]),
+    cardFor('Purchase orders', w.pos, [...poCols(), { key: 'creator', label: 'Raised by' }], '#/pos/', [['vendor', 'All vendors']]),
     cardFor('Local purchases', w.local, [{ key: 'number', label: 'Number', render: (r) => h('span', { class: 'mono' }, r.number) }, { key: 'vendor_name', label: 'Shop' }, { key: 'site', label: 'Site' }, { key: 'total', label: 'Bill', cls: 'num', render: (r) => inr(r.total) }, { key: 'recorded_by', label: 'Recorded by' }], '#/local/'));
 }

@@ -1,4 +1,4 @@
-import { h, icon, mount, GET, POST, PUT, DEL, badge, fdate, fdatetime, ago, num, inr, field, select, section, empty, pageHead, kv, listTable, modal, confirmBox, run, toast, statusLabel } from './lib.js';
+import { h, icon, mount, GET, POST, PUT, DEL, badge, fdate, fdatetime, ago, num, inr, field, select, section, empty, pageHead, kv, listTable, modal, confirmBox, run, toast, statusLabel, plural } from './lib.js';
 import { S, can, loadLookups } from './state.js';
 import { donut, hbars, columns, funnel, compact, STATUS_COLOR } from './charts.js';
 
@@ -65,7 +65,7 @@ async function reports() {
   const totalPo = r.po_by_vendor.reduce((a, x) => a + x[1], 0);
   return h('div', null, pageHead('Reports', 'What you can see in your part of the company.', h('button', { class: 'btn', onclick: () => window.print() }, icon('printer', 16), 'Print or save as PDF')),
     h('div', { class: 'print-head' }, h('img', { src: 'img/navya-logo.png', alt: '' }), h('div', null, h('b', null, 'Navya Constructions'), h('div', null, 'Navya Procure report'))),
-    h('div', { class: 'stats' }, kpi('Purchase orders raised', inr(totalPo), r.po_by_vendor.length + ' vendors', 'cart'), kpi('Waiting on a decision', r.pending.length, null, 'alert'),
+    h('div', { class: 'stats' }, kpi('Purchase orders raised', inr(totalPo), plural(r.po_by_vendor.length, 'vendor'), 'cart'), kpi('Waiting on a decision', r.pending.length, null, 'alert'),
       kpi('Damaged or rejected receipts', r.flagged_receipts.length, null, 'package'), kpi('Local purchases', inr(r.local_purchase_total), 'approved and pending', 'bag')),
     h('div', { class: 'grid two' }, section('Indents by status', donut({ data: st, colors: stColors, center: [st.reduce((a, x) => a + x[1], 0), 'indents'] })),
       section('From request to receipt', funnel({ data: r.funnel })),
@@ -82,7 +82,7 @@ async function reports() {
 function ageingTable(rows) {
   if (!rows.length) return empty('No open indents', 'Every indent is completed or closed.');
   const avg = Math.round(rows.reduce((a, x) => a + x.days, 0) / rows.length);
-  return h('div', null, h('p', { class: 'muted' }, rows.length + ' open, average age ' + avg + ' days, oldest ' + rows[0].days + ' days (' + rows[0].number + ').'),
+  return h('div', null, h('p', { class: 'muted' }, rows.length + ' open, average age ' + plural(avg, 'day') + ', oldest ' + rows[0].days + ' days (' + rows[0].number + ').'),
     listTable({ columns: [{ key: 'number', label: 'Indent', render: (x) => h('a', { class: 'mono', href: '#/indents/' + x.id }, x.number || 'Draft') }, { key: 'site', label: 'Site' },
       { key: 'status', label: 'Status', render: (x) => badge(x.status), csv: (x) => statusLabel(x.status) }, { key: 'priority', label: 'Priority', render: (x) => x.priority.charAt(0).toUpperCase() + x.priority.slice(1) },
       { key: 'since', label: 'Raised', render: (x) => fdate(x.since) }, { key: 'days', label: 'Days open', cls: 'num' }], rows, searchKeys: ['number', 'site'], csvName: 'indent-ageing' }));
@@ -148,9 +148,12 @@ function personDialog(p, all) {
     field('Role', role, { required: true }), field('Reports to', boss, { hint: 'Their indents and decisions go to this person first' }), field('Purchase order limit (Rs.)', limit, { hint: 'Highest value they can approve or issue on their own' }), h('div', null, h('div', { style: 'height:22px' }), unlBox)),
     h('div', { class: 'field' }, h('span', null, 'Sites'), siteBoxes), p ? checkbox(pending ? 'Approve this account (they can sign in once saved)' : 'Active (can sign in)', active, (c) => { active = c; }) : null,
     h('p', { class: 'muted small' }, 'A password set here is temporary. The person must choose their own when they next sign in.')],
-  actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), h('button', { class: 'btn primary', onclick: async (e) => {
+  actions: [p && !pending ? h('button', { class: 'btn danger', style: 'margin-right:auto', onclick: async (e) => {
+    if (!(await confirmBox({ title: 'Remove ' + p.name, text: 'Only a person added by mistake, with no records, can be removed. Anyone else should be deactivated instead.', confirm: 'Remove', danger: true }))) return;
+    const r = await run(e.currentTarget, () => DEL('/admin/users/' + p.id), 'Removed'); if (r) { m.close(); await loadLookups(); reload(); } } }, 'Remove') : null,
+    h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), h('button', { class: 'btn primary', onclick: async (e) => {
     const body = { name: name.value, email: email.value, phone: phone.value, username: uname.value, role_key: role.value, reports_to: boss.value, po_limit: Number(limit.value || 0), po_unlimited: unl, site_ids: [...sites] };
-    if (pass.value) body.password = pass.value; if (p) body.active = active;
+    if (pass.value) body.password = pass.value; if (p) { body.active = active; body.version = p.updated_at || undefined; }
     const r = await run(e.currentTarget, () => p ? PUT('/admin/users/' + p.id, body) : POST('/admin/users', body), pending ? 'Account approved' : 'Saved'); if (r) { m.close(); await loadLookups(); reload(); } } }, pending ? 'Approve account' : 'Save')] });
 }
 

@@ -11,7 +11,9 @@ async function list() {
     listTable({ columns: [...poCols().slice(0, 1), { key: 'indent_number', label: 'Indent', render: (r) => r.indent_id ? h('a', { href: '#/indents/' + r.indent_id, class: 'mono' }, r.indent_number || 'Draft') : h('span', { class: 'muted' }, 'None') }, ...poCols().slice(1),
       { key: 'delivery_date', label: 'Delivery', render: (r) => fdate(r.delivery_date) }, { key: 'waiting_on_name', label: 'Waiting on', render: (r) => r.waiting_on_name || '' }, { key: 'creator', label: 'Raised by' }],
       rows, searchKeys: ['vendor', 'site', 'indent_number', 'creator', 'delivery_date', 'created_at'], csvName: 'purchase-orders',
-      filters: [{ key: 'status', label: 'All statuses', options: STATUS_OPTIONS(['draft', 'pending_approval', 'approved', 'issued', 'partially_fulfilled', 'fulfilled', 'closed', 'cancelled']) }, { key: 'vendor', label: 'All vendors', options: vendors }],
+      filters: [{ key: 'status', label: 'All statuses', options: STATUS_OPTIONS(['draft', 'pending_approval', 'approved', 'issued', 'partially_fulfilled', 'fulfilled', 'closed', 'cancelled']) }, { key: 'vendor', label: 'All vendors', options: vendors },
+        { key: 'site', label: 'All sites', options: [...new Set(rows.map((r) => r.site))].sort().map((v) => [v, v]) },
+        { key: 'waiting_on_name', label: 'Waiting on anyone', options: [...new Set(rows.map((r) => r.waiting_on_name).filter(Boolean))].sort().map((v) => [v, v]) }],
       onRow: (r) => { location.hash = '#/pos/' + r.id; }, emptyMsg: 'No purchase orders yet' }));
 }
 

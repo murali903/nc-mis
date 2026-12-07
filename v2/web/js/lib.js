@@ -208,7 +208,11 @@ export const STATUS_OPTIONS = (list) => list.map((s) => [s, statusLabel(s)]);
 
 // ---------------------------------------------------------------- toasts, modals
 let toastBox;
+let lastToast = { msg: '', at: 0 };
+export const plural = (n, one, many) => n + ' ' + (n === 1 ? one : (many || one + 's'));
 export function toast(msg, kind = 'ok') {
+  if (msg === lastToast.msg && Date.now() - lastToast.at < 2000) return;     // the same message twice in a row shows once
+  lastToast = { msg, at: Date.now() };
   if (!toastBox) { toastBox = h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite' }); document.body.append(toastBox); }
   const t = h('div', { class: 'toast ' + kind }, icon(kind === 'err' ? 'alert' : 'checkc', 18), h('span', null, msg));
   toastBox.append(t);
@@ -242,7 +246,7 @@ export function askRemarks({ title, label = 'Remarks', hint, confirm = 'Confirm'
         h('button', { class: 'btn', onclick: () => m.close(null) }, 'Cancel'),
         h('button', { class: 'btn ' + (danger ? 'danger' : 'primary'), onclick: () => {
           const v = ta.value.trim();
-          if (required && !v) { err.textContent = 'Please write your ' + label.toLowerCase() + ' before continuing'; ta.focus(); return; }
+          if (required && !v) { err.textContent = 'This is required: ' + label.replace(/[?:]$/, '') + '.'; ta.focus(); return; }
           done = true; m.close(v); resolve(v);
         } }, confirm)],
     });

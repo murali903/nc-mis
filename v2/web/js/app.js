@@ -1,4 +1,4 @@
-import { h, forgetCache, $, mount, icon, GET, POST, session, toast, run, field, fdatetime, ago, ApiError, empty, avatar, skeleton, setCatalogue, badge as stBadge } from './lib.js';
+import { h, forgetCache, $, mount, icon, GET, POST, api, session, toast, run, field, fdatetime, ago, ApiError, empty, avatar, skeleton, setCatalogue, badge as stBadge } from './lib.js';
 import { S, can, canAny, loadLookups } from './state.js';
 import { dashboardRoutes } from './pages-home.js';
 import { indentRoutes } from './pages-indent.js';
@@ -24,6 +24,20 @@ function match(full) {
   return null;
 }
 
+// Pages that only some roles can use. Opening one without the right shows why, instead of a form that cannot be saved.
+const REPORTS = () => canAny('indent.approve', 'po.approve', 'po.close', 'admin.manage');
+const GUARDS = [
+  [/^\/indents\/(new|[^/]+\/edit)$/, () => can('indent.create'), 'Raising and editing indents is for site engineers, storekeepers and project managers.'],
+  [/^\/pos\/(new|[^/]+\/edit)$/, () => can('po.create'), 'Purchase orders are raised by procurement.'],
+  [/^\/receipts\/new/, () => can('receipt.record') && S.me.site_ids.length > 0, 'Receiving material is for storekeepers assigned to a site.'],
+  [/^\/local\/new$/, () => can('receipt.record') || can('po.close'), 'Local purchases are recorded by the storekeeper or the procurement manager.'],
+  [/^\/vendors$/, () => canAny('vendor.manage', 'po.create', 'po.view_company', 'admin.manage'), 'The vendor list is for procurement and management.'],
+  [/^\/reports$/, REPORTS, 'Reports are for approvers, the procurement manager and administrators.'],
+  [/^\/admin\/activity$/, REPORTS, 'The activity log is for approvers, the procurement manager and administrators.'],
+  [/^\/admin\//, () => can('admin.manage'), 'Administration is for administrators.'],
+];
+function blocked(path) { const g = GUARDS.find(([re]) => re.test(path)); return g && !g[1]() ? g[2] : null; }
+
 function navItems() {
   const po = canAny('po.create', 'po.approve', 'po.view_company', 'admin.manage');
   return [
@@ -32,10 +46,10 @@ function navItems() {
       ['#/indents', 'Indents', 'file', true], ['#/pos', 'Purchase orders', 'cart', po || true],
       ['#/receipts', 'Receipts (GRN)', 'package', true], ['#/local', 'Local purchases', 'bag', true]]],
     ['Procurement', [['#/vendors', 'Vendors', 'store', canAny('vendor.manage', 'po.create', 'po.view_company', 'admin.manage')]]],
-    ['Insight', [['#/reports', 'Reports', 'chart', canAny('po.view_company', 'indent.approve')]]],
+    ['Insight', [['#/reports', 'Reports', 'chart', REPORTS()]]],
     ['Administration', [['#/admin/people', 'People and reporting', 'users', can('admin.manage')], ['#/admin/org', 'Sites and offices', 'building', can('admin.manage')],
       ['#/admin/roles', 'Roles and limits', 'shield', can('admin.manage')], ['#/admin/settings', 'Settings', 'sliders', can('admin.manage')],
-      ['#/admin/activity', 'Activity log', 'history', canAny('admin.manage', 'po.view_company')]]],
+      ['#/admin/activity', 'Activity log', 'history', REPORTS()]]],
   ].map(([t, items]) => [t, items.filter((i) => i[3])]).filter(([, items]) => items.length);
 }
 
@@ -133,9 +147,10 @@ export async function refreshBadges() {
     const me = await GET('/me'); S.me.unread = me.unread;
     const dot = $('#bell-dot'); if (dot) { dot.textContent = me.unread; dot.style.display = me.unread ? '' : 'none'; }
     if (canAny('indent.approve', 'po.approve')) {
-      const d = await GET('/dashboard'); badge.approvals = d.waiting.indents.length + d.waiting.pos.length + d.waiting.local.length;
+      const d = await api('GET', '/dashboard'); badge.approvals = d.waiting.indents.length + d.waiting.pos.length + d.waiting.local.length;
       document.querySelectorAll('[data-badge=approvals]').forEach((b) => { b.textContent = badge.approvals; b.style.display = badge.approvals ? '' : 'none'; });
     }
+    document.title = (badge.approvals ? '(' + badge.approvals + ') ' : '') + 'Navya Procure | Navya Constructions';
   } catch (e) { /* badges are a convenience */ }
 }
 
@@ -156,6 +171,8 @@ async function render(quiet) {
   $('#crumbs').replaceChildren(h('b', null, active ? active.textContent : 'Navya Procure'));
   closePops();
   if (!m) { mount(view, empty('Page not found', 'That address does not exist.', h('a', { class: 'btn', href: '#/' }, 'Go to the dashboard'))); return; }
+  const why = blocked(path);
+  if (why) { mount(view, empty('Not available for your role', why, h('a', { class: 'btn', href: '#/' }, 'Go to the dashboard'))); return; }
   if (!quiet) mount(view, skeleton());
   try {
     const node = await m.handler(m.params);

@@ -303,8 +303,8 @@ def structure(request: Request):
 @app.get("/api/events")
 def events(request: Request, limit: int = 200):
     def go(ctx: Ctx):
-        if not (ctx.me.can(model.ADMIN) or ctx.me.can(model.PO_VIEW_COMPANY)):
-            raise Forbidden("The activity log is for administrators and management")
+        if not any(ctx.me.can(x) for x in (model.ADMIN, model.PO_APPROVE, model.PO_CLOSE, model.INDENT_APPROVE)):
+            raise Forbidden("The activity log is for approvers, the procurement manager and administrators")
         out = db.rows(ctx.conn, "SELECT * FROM events WHERE company_id=? ORDER BY id DESC LIMIT ?", (ctx.company_id, min(limit, 500)))
         for e in out:
             e["actor"] = views.name(ctx, e.pop("actor_id")) or "System"

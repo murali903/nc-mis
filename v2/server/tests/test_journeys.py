@@ -505,6 +505,17 @@ class Journey(unittest.TestCase):
         self.refused("admin", "PUT", "/admin/users/" + u, "negative", json={"po_limit": -5})
         self.assertTrue(any(e["type"].startswith("admin.") for e in self.call("admin", "GET", "/events").json()))
 
+    def test_24_clerk_and_structure(self):
+        self.refused("clerk1", "GET", "/reports")
+        self.refused("clerk1", "GET", "/events")
+        self.assertEqual(self.call("proc", "GET", "/reports").status_code, 200)
+        self.assertIsInstance(self.call("admin", "GET", "/structure-check").json()["problems"], list)
+        o = self.call("admin", "GET", "/org").json()["people"]
+        clerk = next(x for x in o if x["email"] == "clerk1@navyacon.com")
+        self.call("admin", "PUT", "/admin/users/" + clerk["id"], json={"phone": "9848012345", "version": clerk["updated_at"]})
+        if clerk["updated_at"]:
+            self.refused("admin", "PUT", "/admin/users/" + clerk["id"], "someone else", json={"phone": "9848012346", "version": "2000-01-01 00:00:00"})
+
     def test_23_ticket_and_retry(self):
         self.assertEqual(self.c.get("/api/lookups?token=" + self.as_("md")["Authorization"][7:]).status_code, 403)
         i = self.indent(items=[{"description": "ZZ ticket", "unit": "no", "quantity": 1}])

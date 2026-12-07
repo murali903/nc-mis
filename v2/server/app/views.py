@@ -447,8 +447,8 @@ COMMITTED = ("issued", "partially_fulfilled", "fulfilled", "closed")
 
 def reports(ctx: Ctx) -> dict:
     conn, cid = ctx.conn, ctx.company_id
-    if not (sees_company(ctx, model.PO_VIEW_COMPANY) or ctx.me.can(model.INDENT_APPROVE)):
-        raise RuleError("Reports are for managers and procurement")
+    if not any(ctx.me.can(x) for x in (model.INDENT_APPROVE, model.PO_APPROVE, model.PO_CLOSE, model.ADMIN)):
+        raise core.Forbidden("Reports are for approvers, the procurement manager and administrators")
     visible_i = {i["id"]: i for i in list_indents(ctx)}
     visible_p = {p["id"]: p for p in list_pos(ctx) if p["status"] not in ("cancelled", "draft")}
     by_status = {}
@@ -522,7 +522,7 @@ def reports(ctx: Ctx) -> dict:
 
 
 def org(ctx: Ctx) -> dict:
-    people = db.rows(ctx.conn, "SELECT id, name, email, phone, username, signup_pending, role_key, reports_to, po_limit, po_unlimited, active FROM members WHERE company_id=? ORDER BY name", (ctx.company_id,))
+    people = db.rows(ctx.conn, "SELECT id, name, email, phone, username, signup_pending, role_key, reports_to, po_limit, po_unlimited, active, updated_at FROM members WHERE company_id=? ORDER BY name", (ctx.company_id,))
     roles = {r["key"]: r["name"] for r in db.rows(ctx.conn, "SELECT key, name FROM roles WHERE company_id=?", (ctx.company_id,))}
     sites = {}
     for r in db.rows(ctx.conn, "SELECT ms.member_id, s.code FROM member_sites ms JOIN sites s ON s.id=ms.site_id JOIN members m ON m.id=ms.member_id WHERE m.company_id=?", (ctx.company_id,)):

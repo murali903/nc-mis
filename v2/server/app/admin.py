@@ -413,7 +413,30 @@ def save_vendor(ctx: Ctx, data: dict, vendor_id: str | None = None) -> dict:
 
 
 def structure_report(ctx: Ctx) -> list[str]:
-    return structure_problems(build_members(ctx.conn, ctx.company_id))
+    members = build_members(ctx.conn, ctx.company_id)
+    out = structure_problems(members)
+    active = [m for m in members.values() if m.active]
+    tops = [m.name for m in active if not m.reports_to]
+    if len(tops) > 1:
+        out.append("%s report to no one. Only the person at the top (the MD) should; give the others a manager." % ", ".join(tops))
+    for m in active:
+        if (m.can(model.INDENT_CREATE) or m.can(model.RECEIPT_RECORD)) and not m.site_ids and not m.can(model.PO_CREATE):
+            out.append("%s works at sites but is assigned to none, so they cannot raise indents or receive material" % m.name)
+        if m.can(model.INDENT_CREATE) and not m.can(model.INDENT_APPROVE):
+            from .domain.hierarchy import chain_above
+            try:
+                if not any(b.can(model.INDENT_APPROVE) for b in chain_above(m.id, members)):
+                    out.append("Nobody above %s can approve indents, so their indents have nowhere to go" % m.name)
+            except RuleError:
+                pass
+        if m.can(model.PO_APPROVE) and m.po_limit is not None and m.po_limit <= 0:
+            out.append("%s can approve purchase orders but has a limit of zero" % m.name)
+    for table, label in (("indents", "Indent"), ("pos", "Purchase order"), ("local_purchases", "Local purchase")):
+        for r in db.rows(ctx.conn, "SELECT number, waiting_on FROM %s WHERE company_id=? AND status='pending_approval'" % table, (ctx.company_id,)):
+            w = members.get(r["waiting_on"])
+            if not w or not w.active:
+                out.append("%s %s is waiting on someone who is no longer active" % (label, r["number"] or "(draft)"))
+    return out
 
 
 def reject_signup(ctx: Ctx, mid: str) -> dict:
