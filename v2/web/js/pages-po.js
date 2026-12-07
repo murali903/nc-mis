@@ -31,7 +31,7 @@ async function form({ id, query }) {
   const remarks = h('textarea', { rows: 2, placeholder: 'Delivery instructions, special conditions, anything the approver should know' }); remarks.value = po ? po.remarks || '' : '';
   const decl = h('textarea', { rows: 2, placeholder: 'Only if there is no quotation: say why' }); decl.value = po ? po.quotation_declaration || '' : '';
   const reason = h('textarea', { rows: 2, placeholder: 'Why is this being bought without an indent' }); reason.value = po ? po.no_indent_reason || '' : '';
-  const siteSel = select(S.lookups.sites.filter((s) => s.active).map((s) => [s.id, s.name + ' (' + s.code + ')']), po ? po.site_id : '');
+  const siteSel = select([['', 'Choose a site']].concat(S.lookups.sites.filter((s) => s.active).map((s) => [s.id, s.name + ' (' + s.code + ')'])), po ? po.site_id : '');
   const terms = Object.fromEntries(TERMS.map(([k]) => [k, h('input', { list: 'terms-' + k, value: po ? po.terms[k] || '' : '', placeholder: 'Choose or type' })]));
   const notes = h('textarea', { rows: 2, placeholder: 'Other terms' }); notes.value = po ? (po.terms.notes || '') : '';
   const gstDefault = Number(S.lookups.settings.default_gst || 18);
@@ -83,7 +83,7 @@ async function form({ id, query }) {
 
   const payload = () => ({
     indent_id: ind ? ind.id : null, site_id: ind ? ind.site_id : siteSel.value, vendor_id: vendor.value, delivery_date: date.value, remarks: remarks.value, quotation_declaration: decl.value,
-    no_indent_reason: reason.value, terms: { ...Object.fromEntries(Object.entries(terms).map(([k, el]) => [k, el.value])), notes: notes.value },
+    version: po ? po.version : undefined, no_indent_reason: reason.value, terms: { ...Object.fromEntries(Object.entries(terms).map(([k, el]) => [k, el.value])), notes: notes.value },
     items: rows.filter(used).filter((r) => ind ? Number(r.quantity) > 0 : true).map((r) => ({ indent_item_id: r.indent_item_id, description: r.description, unit: r.unit, quantity: r.quantity, rate: r.rate, gst_pct: r.gst_pct, over_reason: r.over_reason })),
   });
   const picker = filePicker({ category: 'quotation' });
@@ -140,18 +140,19 @@ async function detail({ id }) {
   if (has('amend')) b.push(h('button', { class: 'btn', onclick: withRemarks('amend', { title: 'Amend ' + p.number, label: 'What is being changed and why', hint: 'It returns to draft and must be approved again if it now needs approval.', confirm: 'Reopen as draft' }, 'Reopened as draft') }, icon('edit', 16), 'Amend'));
   if (has('close')) b.push(h('button', { class: 'btn', onclick: withRemarks('close', { title: p.status === 'fulfilled' ? 'Close ' + p.number : 'Short-close ' + p.number, label: 'Closing remarks', hint: p.status === 'fulfilled' ? null : 'The balance not received will be closed short on the indent.', confirm: 'Close' }, 'Closed') }, p.status === 'fulfilled' ? 'Close' : 'Short-close'));
   if (has('link_indent')) b.push(h('button', { class: 'btn', onclick: () => linkDialog(p, refresh) }, icon('link', 16), 'Link to an indent'));
-  if (has('cancel')) b.push(h('button', { class: 'btn danger', onclick: withRemarks('cancel', { title: 'Cancel ' + p.number, label: 'Reason', required: false, confirm: 'Cancel PO', danger: true }, 'Cancelled') }, 'Cancel'));
+  if (has('cancel')) b.push(h('button', { class: 'btn danger', onclick: withRemarks('cancel', { title: 'Cancel ' + (p.number || 'draft'), label: 'Reason for cancelling', hint: p.status === 'draft' ? null : 'The vendor, the site and the approvers are told.', confirm: 'Cancel PO', danger: true }, 'Cancelled') }, 'Cancel'));
   if (p.number && p.status !== 'draft') b.push(h('a', { class: 'btn', href: '#/pos/' + id + '/print' }, icon('printer', 16), 'View and print'));
   if (has('share')) b.push(h('button', { class: 'btn', onclick: () => whatsapp(p) }, icon('chat', 16), 'Share on WhatsApp'));
 
   const canQuote = p.status === 'draft' && (has('edit'));
   const body = [];
   if (p.status === 'pending_approval') body.push(h('div', { class: 'callout info' }, icon('clock'), h('div', null, h('b', null, 'Waiting for ' + p.waiting_on_name + '. '), 'Value for the limit check is ' + inr(p.value_for_limit) + ' (all live purchase orders on the same indent added together).')));
+  if (p.needs_reapproval && ['draft', 'pending_approval'].includes(p.status)) body.push(h('div', { class: 'callout warn' }, icon('alert'), h('div', null, h('b', null, 'Amended after issue. '), 'It must be approved again before it is re-issued' + (p.approved_by_name ? ' (last approved by ' + p.approved_by_name + ').' : '.'))));
   if (p.status === 'draft' && p.last_remarks) body.push(h('div', { class: 'callout warn' }, icon('alert'), h('div', null, h('b', null, 'Sent back: '), p.last_remarks)));
   const money = p.total != null;
   const table = h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', null, h('tr', null, ['#', 'Material', 'Unit', 'Quantity', ...(money ? ['Rate', 'GST', 'Amount'] : []), 'Received'].map((t, k) => h('th', { class: k >= 3 ? 'num' : '' }, t)))),
     h('tbody', null, p.items.map((x) => h('tr', null, h('td', null, x.line_no), h('td', null, x.description, x.over_reason ? h('div', { class: 'cell-sub' }, 'More than asked: ' + x.over_reason) : null), h('td', null, x.unit), h('td', { class: 'num' }, num(x.quantity)),
-      money ? [h('td', { class: 'num' }, inr(x.rate)), h('td', { class: 'num' }, num(x.gst_pct) + '%'), h('td', { class: 'num' }, inr(x.line_total))] : null, h('td', { class: 'num' }, num(x.received))))),
+      money ? [h('td', { class: 'num' }, inr(x.rate)), h('td', { class: 'num' }, num(x.gst_pct) + '%'), h('td', { class: 'num' }, inr(x.line_total))] : null, h('td', { class: 'num' }, num(x.received), (x.damaged || x.rejected) ? h('div', { class: 'cell-sub' }, [x.damaged ? num(x.damaged) + ' damaged' : null, x.rejected ? num(x.rejected) + ' rejected' : null].filter(Boolean).join(', ') + ', not counted') : null)))),
     money ? h('tfoot', null, h('tr', null, h('td', { colspan: 6, class: 'right' }, 'Subtotal'), h('td', { class: 'num' }, inr(p.subtotal)), h('td')), h('tr', null, h('td', { colspan: 6, class: 'right' }, 'Total including GST'), h('td', { class: 'num' }, inr(p.total)), h('td'))) : null));
   const termRows = Object.entries(p.terms || {}).map(([k, v]) => [({ payment: 'Payment', delivery: 'Delivery', freight: 'Freight', warranty: 'Warranty', notes: 'Other' })[k] || k, v]);
   const side = [

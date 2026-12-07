@@ -18,11 +18,12 @@ def budgets(ctx: Ctx) -> list[dict]:
     for s in db.rows(ctx.conn, "SELECT * FROM sites WHERE company_id=? AND active=1 ORDER BY name", (ctx.company_id,)):
         if not ctx.me.can(model.PO_VIEW_COMPANY) and not ctx.me.can(model.ADMIN) and s["id"] not in ctx.me.site_ids:
             continue
-        committed = ctx.conn.execute("SELECT COALESCE(SUM(total),0) FROM pos WHERE site_id=? AND status IN ('pending_approval','approved','issued','partially_fulfilled','fulfilled')", (s["id"],)).fetchone()[0]
+        committed = ctx.conn.execute("SELECT COALESCE(SUM(total),0) FROM pos WHERE site_id=? AND status IN ('issued','partially_fulfilled','fulfilled','closed')", (s["id"],)).fetchone()[0]
+        pending = ctx.conn.execute("SELECT COALESCE(SUM(total),0) FROM pos WHERE site_id=? AND status IN ('pending_approval','approved')", (s["id"],)).fetchone()[0]
         received = ctx.conn.execute("SELECT COALESCE(SUM(pi.received*pi.rate*(1+pi.gst_pct/100.0)),0) FROM po_items pi JOIN pos p ON p.id=pi.po_id WHERE p.site_id=? AND p.status<>'cancelled'", (s["id"],)).fetchone()[0]
         local = ctx.conn.execute("SELECT COALESCE(SUM(total),0) FROM local_purchases WHERE site_id=? AND status<>'rejected'", (s["id"],)).fetchone()[0]
         spent = committed + local
-        out.append({"id": s["id"], "code": s["code"], "name": s["name"], "budget": s["budget"], "committed": round(committed, 2), "received": round(received, 2),
+        out.append({"id": s["id"], "code": s["code"], "name": s["name"], "budget": s["budget"], "committed": round(committed, 2), "pending": round(pending, 2), "received": round(received, 2),
                     "local": round(local, 2), "used_pct": round(spent / s["budget"] * 100, 1) if s["budget"] else None})
     return out
 
@@ -51,8 +52,11 @@ def search(ctx: Ctx, q: str) -> list[dict]:
     if len(q) < 2:
         return []
     out = []
+    descs = {}
+    for r in db.rows(ctx.conn, "SELECT ii.indent_id, ii.description FROM indent_items ii JOIN indents i ON i.id=ii.indent_id WHERE i.company_id=?", (ctx.company_id,)):
+        descs[r["indent_id"]] = descs.get(r["indent_id"], "") + " " + r["description"]
     for i in views.list_indents(ctx):
-        hay = " ".join(str(i.get(k) or "") for k in ("number", "site", "first_item", "purpose", "creator")).lower()
+        hay = (" ".join(str(i.get(k) or "") for k in ("number", "site", "purpose", "creator", "priority", "required_date", "status")) + descs.get(i["id"], "")).lower()
         if q in hay:
             out.append({"kind": "Indent", "title": i["number"] or "Draft indent", "sub": "%s, %s" % (i["site"], i["first_item"] or ""), "status": i["status"], "link": "#/indents/" + i["id"]})
     for p in views.list_pos(ctx):
@@ -71,9 +75,13 @@ def search(ctx: Ctx, q: str) -> list[dict]:
 
 
 def catalogue(ctx: Ctx) -> list[dict]:
-    """Descriptions and units already used in the company, most used first, for autocomplete."""
-    return db.rows(ctx.conn, "SELECT description, unit, COUNT(*) n FROM (SELECT ii.description, ii.unit FROM indent_items ii JOIN indents i ON i.id=ii.indent_id WHERE i.company_id=? "
-                   "UNION ALL SELECT pi.description, pi.unit FROM po_items pi JOIN pos p ON p.id=pi.po_id WHERE p.company_id=?) t GROUP BY description, unit ORDER BY n DESC, description LIMIT 400", (ctx.company_id, ctx.company_id))
+    """Descriptions and units already used, most used first, for autocomplete. Site staff see only their own sites' items."""
+    if ctx.me.can(model.PO_CREATE) or ctx.me.can(model.PO_VIEW_COMPANY) or ctx.me.can(model.ADMIN) or ctx.me.can(model.INDENT_VIEW_COMPANY):
+        return db.rows(ctx.conn, "SELECT description, unit, COUNT(*) n FROM (SELECT ii.description, ii.unit FROM indent_items ii JOIN indents i ON i.id=ii.indent_id WHERE i.company_id=? "
+                       "UNION ALL SELECT pi.description, pi.unit FROM po_items pi JOIN pos p ON p.id=pi.po_id WHERE p.company_id=?) t GROUP BY description, unit ORDER BY n DESC, description LIMIT 400", (ctx.company_id, ctx.company_id))
+    sites = sorted(ctx.me.site_ids) or [""]
+    return db.rows(ctx.conn, "SELECT ii.description, ii.unit, COUNT(*) n FROM indent_items ii JOIN indents i ON i.id=ii.indent_id WHERE i.company_id=? AND (i.site_id IN (%s) OR i.created_by=?) "
+                   "GROUP BY ii.description, ii.unit ORDER BY n DESC, ii.description LIMIT 400" % ",".join("?" * len(sites)), (ctx.company_id, *sites, ctx.id))
 
 
 def add_comment(ctx: Ctx, etype: str, eid: str, body: str) -> dict:

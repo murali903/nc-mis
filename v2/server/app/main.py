@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -71,9 +72,42 @@ for _cls in db.IntegrityError:
 
 def _token(request: Request) -> str:
     h = request.headers.get("authorization", "")
-    return h[7:] if h.lower().startswith("bearer ") else request.query_params.get("token", "")
+    return h[7:] if h.lower().startswith("bearer ") else ""
 
 
+# Paths a person who must change their password may still use.
+_OPEN_WHILE_CHANGING = ("/api/me", "/api/me/password", "/api/logout")
+
+
+def _ctx(conn, request: Request) -> Ctx:
+    ticket = request.query_params.get("ticket")
+    if ticket and not _token(request) and ("/api/pdf/" in request.url.path or request.url.path.endswith("/file")):
+        ctx = _ticket_ctx(conn, ticket, request.url.path)
+    else:
+        ctx = core.ctx_for_token(conn, _token(request))
+    if ctx.row.get("must_change_password") and request.url.path not in _OPEN_WHILE_CHANGING:
+        raise Forbidden("Change your password before continuing")
+    return ctx
+
+
+def _ticket_ctx(conn, ticket: str, path: str) -> Ctx:
+    """A short-lived, single-use link for opening one PDF or file in a new tab, so the sign-in token never appears in a URL."""
+    import datetime as _dt
+    r = db.row(conn, "SELECT * FROM request_keys WHERE key=?", ("ticket:" + ticket,))
+    if not r or r["result"] != path:
+        raise Forbidden("This link has expired. Open the document again.")
+    at = _dt.datetime.fromisoformat(str(r["at"]).replace(" ", "T")[:19])
+    conn.execute("DELETE FROM request_keys WHERE key=?", ("ticket:" + ticket,))
+    if hasattr(conn, "commit"):
+        conn.commit()
+    if _dt.datetime.utcnow() - at > _dt.timedelta(minutes=2):
+        raise Forbidden("This link has expired. Open the document again.")
+    return core.make_ctx(conn, r["member_id"])
+
+
+# Remembering answers only helps when one process serves everyone. On Vercel each instance would keep its
+# own copy and could show a page that another instance has since changed, so it is off there.
+_CACHE_ON = not os.environ.get("VERCEL")
 _ANSWERS: dict = {}
 
 
@@ -82,16 +116,16 @@ def read(request: Request, fn):
     same person opens twice costs the database nothing the second time."""
     import time
     key = (core._GEN[0], _token(request), request.url.path, request.url.query)
-    hit = _ANSWERS.get(key)
+    hit = _ANSWERS.get(key) if _CACHE_ON else None
     if hit and time.time() - hit[0] < 30:
         return hit[1]
     gen = core._GEN[0]
     conn = db.connect()
     try:
-        out = fn(core.ctx_for_token(conn, _token(request)))
+        out = fn(_ctx(conn, request))
     finally:
         conn.close()
-    if isinstance(out, (dict, list)) and "/pdf/" not in request.url.path:
+    if _CACHE_ON and isinstance(out, (dict, list)) and "/pdf/" not in request.url.path and "ticket" not in request.url.query:
         if len(_ANSWERS) > 400 or any(k[0] != gen for k in list(_ANSWERS)[:1]):
             _ANSWERS.clear()
         _ANSWERS[(gen,) + key[1:]] = (time.time(), out)
@@ -99,10 +133,22 @@ def read(request: Request, fn):
 
 
 def write(request: Request, fn):
+    """A request carrying an Idempotency-Key is done once: a retry after a timeout gets the first answer back
+    instead of creating a second record."""
+    key = (request.headers.get("idempotency-key") or "")[:80]
     conn = db.connect()
     try:
         with db.tx(conn):
-            return fn(core.ctx_for_token(conn, _token(request)))
+            ctx = _ctx(conn, request)
+            if key:
+                done = db.row(conn, "SELECT result FROM request_keys WHERE key=? AND member_id=?", ("req:" + key, ctx.id))
+                if done:
+                    return json.loads(done["result"] or "null")
+            out = fn(ctx)
+            if key:
+                conn.execute("INSERT INTO request_keys(key, member_id, result, at) VALUES (?,?,?,?)",
+                             ("req:" + key, ctx.id, json.dumps(out, default=str), core.now()))
+            return out
     finally:
         conn.close()
 
@@ -113,11 +159,12 @@ def remarks(data: dict) -> str:
 
 # ------------------------------------------------------------------ session
 @app.post("/api/login")
-def login(data: dict = Body(...)):
+def login(request: Request, data: dict = Body(...)):
     conn = db.connect()
+    addr = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "") or "").split(",")[0].strip()
     try:
         with db.tx(conn):
-            token = accounts.login(conn, data.get("identifier") or data.get("email"), data.get("password"))
+            token = accounts.login(conn, data.get("identifier") or data.get("email"), data.get("password"), addr)
             ctx = core.ctx_for_token(conn, token)
             return {"token": token, "user": _me(ctx)}
     finally:
@@ -184,6 +231,20 @@ def password_reset_request(data: dict = Body(...)):
         conn.close()
 
 
+@app.post("/api/ticket")
+def ticket(request: Request, data: dict = Body(...)):
+    import secrets
+    path = str(data.get("path") or "")
+    if not (path.startswith("/api/pdf/") or (path.startswith("/api/documents/") and path.endswith("/file"))):
+        raise RuleError("Tickets are only for documents")
+    def go(ctx: Ctx):
+        t = secrets.token_urlsafe(24)
+        ctx.conn.execute("DELETE FROM request_keys WHERE key LIKE 'ticket:%' AND at < ?", (core.now()[:10],))
+        ctx.conn.execute("INSERT INTO request_keys(key, member_id, result, at) VALUES (?,?,?,?)", ("ticket:" + t, ctx.id, path, core.now()))
+        return {"ticket": t}
+    return write(request, go)
+
+
 @app.get("/api/lookups")
 def lookups(request: Request):
     def go(ctx: Ctx):
@@ -194,8 +255,16 @@ def lookups(request: Request):
             r["permissions"] = json.loads(r["permissions"])
         buyers = [{"id": m.id, "name": m.name} for m in ctx.members.values() if m.can(model.PO_CREATE)]
         people = [{"id": m.id, "name": m.name, "role": m.role, "active": m.active} for m in ctx.members.values()]
+        # Site staff see only their own sites, and only the names of people (no roles or limits of others).
+        if not (ctx.me.can(model.ADMIN) or ctx.me.can(model.PO_CREATE) or ctx.me.can(model.PO_VIEW_COMPANY)):
+            sites = [s for s in sites if s["id"] in ctx.me.site_ids] or sites[:0]
+            for s in sites:
+                s.pop("budget", None)
+            roles = [r for r in roles if r["key"] == ctx.me.role]
         return {"sites": sites, "offices": db.rows(c, "SELECT * FROM offices WHERE company_id=? ORDER BY name", (ctx.company_id,)),
-                "vendors": db.rows(c, "SELECT * FROM vendors WHERE company_id=? ORDER BY name", (ctx.company_id,)),
+                "vendors": db.rows(c, "SELECT * FROM vendors WHERE company_id=? ORDER BY name", (ctx.company_id,))
+                if (ctx.me.can(model.PO_CREATE) or ctx.me.can(model.VENDOR_MANAGE) or ctx.me.can(model.ADMIN) or ctx.me.can(model.PO_VIEW_COMPANY) or ctx.me.can(model.PO_APPROVE))
+                else db.rows(c, "SELECT id, name FROM vendors WHERE company_id=? ORDER BY name", (ctx.company_id,)),
                 "roles": roles, "buyers": buyers, "people": people,
                 "permissions": sorted(model.ALL_PERMISSIONS),
                 "settings": {r["key"]: r["value"] for r in db.rows(c, "SELECT key, value FROM settings WHERE company_id=?", (ctx.company_id,))},
@@ -276,7 +345,7 @@ def indents_get(iid: str, request: Request):
 def indents_create(request: Request, data: dict = Body(...)):
     def go(ctx):
         i = indents.save_draft(ctx, data)
-        return views.indent_detail(ctx, indents.submit(ctx, i["id"])["id"] if data.get("submit") else i["id"])
+        return views.indent_detail(ctx, indents.submit(ctx, i["id"], bool(data.get("allow_duplicate")))["id"] if data.get("submit") else i["id"])
     return write(request, go)
 
 
@@ -285,7 +354,7 @@ def indents_update(iid: str, request: Request, data: dict = Body(...)):
     def go(ctx):
         indents.save_draft(ctx, data, iid)
         if data.get("submit"):
-            indents.submit(ctx, iid)
+            indents.submit(ctx, iid, bool(data.get("allow_duplicate")))
         return views.indent_detail(ctx, iid)
     return write(request, go)
 
@@ -296,7 +365,7 @@ def indents_delete(iid: str, request: Request):
 
 
 INDENT_ACTIONS = {
-    "submit": lambda c, i, d: indents.submit(c, i),
+    "submit": lambda c, i, d: indents.submit(c, i, bool(d.get("allow_duplicate"))),
     "approve": lambda c, i, d: indents.approve(c, i, remarks(d)),
     "return": lambda c, i, d: indents.send_back(c, i, remarks(d), False),
     "reject": lambda c, i, d: indents.send_back(c, i, remarks(d), True),
@@ -402,6 +471,14 @@ def receipts_create(request: Request, data: dict = Body(...)):
     return write(request, go)
 
 
+@app.post("/api/receipts/{gid}/reverse")
+def receipts_reverse(gid: str, request: Request, data: dict = Body(default={})):
+    def go(ctx):
+        receipts.reverse(ctx, gid, remarks(data))
+        return views.grn_detail(ctx, gid)
+    return write(request, go)
+
+
 # ------------------------------------------------------------------ local purchases
 @app.get("/api/local")
 def local_list(request: Request):
@@ -423,10 +500,13 @@ def local_create(request: Request, data: dict = Body(...)):
 
 @app.post("/api/local/{lid}/{action}")
 def local_action(lid: str, action: str, request: Request, data: dict = Body(default={})):
-    if action not in ("approve", "reject"):
+    if action not in ("approve", "reject", "take-over"):
         raise NotFound("Unknown action")
     def go(ctx):
-        receipts.decide_local(ctx, lid, action == "approve", remarks(data))
+        if action == "take-over":
+            receipts.take_over_local(ctx, lid, remarks(data))
+        else:
+            receipts.decide_local(ctx, lid, action == "approve", remarks(data))
         return views.lp_detail(ctx, lid)
     return write(request, go)
 
@@ -450,6 +530,16 @@ def users_create(request: Request, data: dict = Body(...)):
 @app.put("/api/admin/users/{uid}")
 def users_update(uid: str, request: Request, data: dict = Body(...)):
     return write(request, lambda ctx: admin.update_user(ctx, uid, data))
+
+
+@app.delete("/api/admin/users/{uid}")
+def users_delete(uid: str, request: Request):
+    return write(request, lambda ctx: admin.delete_user(ctx, uid))
+
+
+@app.delete("/api/admin/roles/{key}")
+def roles_delete(key: str, request: Request):
+    return write(request, lambda ctx: admin.delete_role(ctx, key))
 
 
 @app.delete("/api/admin/signups/{uid}")
@@ -516,7 +606,8 @@ async def upload(request: Request, file: UploadFile = File(...), entity_type: st
         iid = item_id or None
         if iid:
             tbl = {"indent": "indent_items", "po": "po_items"}.get(etype)
-            if not tbl or not db.row(ctx.conn, "SELECT 1 FROM %s WHERE id=?" % tbl, (iid,)):
+            parent = {"indent": "indent_id", "po": "po_id"}.get(etype)
+            if not tbl or not eid or not db.row(ctx.conn, "SELECT 1 FROM %s WHERE id=? AND %s=?" % (tbl, parent), (iid, eid)):
                 raise RuleError("That item is not on this document")
         did = db.new_id()
         stored = did + ext
@@ -614,7 +705,11 @@ def budgets(request: Request):
 
 @app.get("/api/vendor-stats")
 def vendor_stats(request: Request):
-    return read(request, insights.vendor_stats)
+    def go(ctx: Ctx):
+        if not any(ctx.me.can(p) for p in (model.VENDOR_MANAGE, model.PO_CREATE, model.PO_VIEW_COMPANY, model.ADMIN)):
+            raise Forbidden("Your role cannot see vendor figures")
+        return insights.vendor_stats(ctx)
+    return read(request, go)
 
 
 @app.get("/api/search")

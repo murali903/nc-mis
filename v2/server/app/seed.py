@@ -68,7 +68,7 @@ def structure(conn, password: str) -> str:
     cid = db.new_id()
     conn.execute("INSERT INTO companies(id, code, name, legal_name, gstin, pan, address, phone, email) VALUES (?,?,?,?,?,?,?,?,?)",
                  (cid, "NC", "Navya Constructions", "Navya Constructions (a partnership firm)", "36AADFN7300H1ZI", "AADFN7300H",
-                  "Plot 21, Road No. 3, Banjara Hills, Hyderabad, Telangana 500034", "040 2355 0000", "info@navyacon.com"))
+                  None, "+91 70327 03355", "info@navyacon.com"))
     offices = {}
     for code, name, city, state, gstin in (("HYD", "Hyderabad", "Hyderabad", "Telangana", "36AADFN7300H1ZI"),
                                            ("VSKP", "Visakhapatnam", "Visakhapatnam", "Andhra Pradesh", "37AADFN7300H1ZG"),

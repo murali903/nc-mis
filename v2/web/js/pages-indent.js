@@ -29,7 +29,7 @@ async function form({ id }) {
   const date = h('input', { type: 'date', min: today, value: ind ? ind.required_date || '' : '' });
   const prio = select([['normal', 'Normal'], ['urgent', 'Urgent'], ['low', 'Low']], ind ? ind.priority : 'normal');
   const purpose = h('textarea', { rows: 2, placeholder: 'What the material is for, e.g. slab casting, level 3' }); purpose.value = ind ? ind.purpose || '' : '';
-  const rows = ind && ind.items.length ? ind.items.map((x) => ({ description: x.description, unit: x.unit, quantity: x.quantity, remarks: x.remarks || '' })) : [{ description: '', unit: '', quantity: '', remarks: '' }];
+  const rows = ind && ind.items.length ? ind.items.map((x) => ({ id: x.id, description: x.description, unit: x.unit, quantity: x.quantity, remarks: x.remarks || '' })) : [{ description: '', unit: '', quantity: '', remarks: '' }];
   const ed = rowsEditor({ rows, blank: () => ({ description: '', unit: '', quantity: '', remarks: '' }), columns: [
     { key: 'description', label: 'Material / description', placeholder: 'e.g. OPC 53 grade cement', width: '38%', catalogue: true },
     { key: 'quantity', label: 'Quantity', type: 'number', cls: 'num', width: '110px' },
@@ -37,16 +37,25 @@ async function form({ id }) {
     { key: 'remarks', label: 'Remarks (brand, size, grade)' }] });
   const returned = ind && ind.last_remarks && ['returned_for_revision', 'rejected'].includes(ind.status);
   const docs = ind ? ind.documents : [];
-  const body = () => ({ site_id: siteSel.value, required_date: date.value, priority: prio.value, purpose: purpose.value, items: rows });
+  const body = () => ({ site_id: siteSel.value, required_date: date.value, priority: prio.value, purpose: purpose.value, items: rows, version: ind ? ind.version : undefined });
   let currentId = id || null;
   const save = async (btn, submit) => {
     const r = await run(btn, async () => {
-      const out = currentId ? await PUT('/indents/' + currentId, { ...body(), submit }) : await POST('/indents', { ...body(), submit });
+      const send = (extra) => currentId ? PUT('/indents/' + currentId, { ...body(), submit, ...extra }) : POST('/indents', { ...body(), submit, ...extra });
+      let out;
+      try { out = await send({}); }
+      catch (e) {
+        if (!/^DUPLICATE:/.test(e.message)) throw e;
+        if (!(await confirmBox({ title: 'This looks like a repeat', text: e.message.replace(/^DUPLICATE:\s*/, ''), confirm: 'Submit anyway' }))) return null;
+        out = await send({ allow_duplicate: true });
+      }
+      if (!out) return null;
       currentId = out.id;
       if (picker.count) { const bad = await picker.upload('indent', out.id, (out.items || []).map((x) => x.id)); if (bad) toast(bad + ' file(s) could not be attached; add them from the indent page', 'err'); }
       return out;
     }, submit ? 'Indent submitted for approval' : 'Draft saved');
     if (r) location.hash = '#/indents/' + r.id;
+    else if (currentId) location.hash = '#/indents/' + currentId;
   };
   const picker = filePicker({ rows, category: 'drawing' });
   const attach = h('div', null, currentId ? attachments({ docs, entityType: 'indent', entityId: currentId, kinds: true, items: ind ? ind.items : null, canAdd: true, canRemove: true })
@@ -84,7 +93,18 @@ async function detail({ id }) {
 
   const buttons = [];
   if (has('edit')) buttons.push(h('a', { class: 'btn', href: '#/indents/' + id + '/edit' }, icon('edit', 16), i.status === 'draft' ? 'Edit' : 'Revise'));
-  if (has('submit')) buttons.push(h('button', { class: 'btn primary', onclick: async (e) => { if (await confirmBox({ title: 'Submit for approval', text: 'This indent goes to your approver for a decision.', confirm: 'Submit' })) act('submit', 'Submitted for approval')(e); } }, icon('send', 16), i.status === 'draft' ? 'Submit for approval' : 'Resubmit'));
+  if (has('submit')) buttons.push(h('button', { class: 'btn primary', onclick: async (e) => { if (await confirmBox({ title: 'Submit for approval', text: 'This indent goes to your approver for a decision.', confirm: 'Submit' })) {
+    const btn = e.currentTarget;
+    const r = await run(btn, async () => {
+      try { return await POST('/indents/' + id + '/submit', {}); }
+      catch (err) {
+        if (!/^DUPLICATE:/.test(err.message)) throw err;
+        if (!(await confirmBox({ title: 'This looks like a repeat', text: err.message.replace(/^DUPLICATE:\s*/, ''), confirm: 'Submit anyway' }))) return null;
+        return POST('/indents/' + id + '/submit', { allow_duplicate: true });
+      }
+    }, 'Submitted for approval');
+    if (r) refresh();
+  } } }, icon('send', 16), i.status === 'draft' ? 'Submit for approval' : 'Resubmit'));
   if (has('delete')) buttons.push(h('button', { class: 'btn danger', onclick: async (e) => { if (await confirmBox({ title: 'Delete draft', text: 'This draft will be deleted.', confirm: 'Delete', danger: true })) { await run(e.currentTarget, () => DEL('/indents/' + id), 'Draft deleted'); location.hash = '#/indents'; } } }, icon('trash', 16), 'Delete'));
   if (has('approve')) buttons.push(h('button', { class: 'btn ok', onclick: withRemarks('approve', { title: 'Approve indent ' + i.number, label: 'Remarks', hint: 'Your remarks are recorded against your name.', confirm: 'Approve' }, 'Indent approved') }, icon('check', 16), 'Approve'));
   if (has('return')) buttons.push(h('button', { class: 'btn', onclick: withRemarks('return', { title: 'Return for revision', label: 'What should be corrected', confirm: 'Return to ' + i.creator }, 'Returned for revision') }, icon('undo', 16), 'Return'));

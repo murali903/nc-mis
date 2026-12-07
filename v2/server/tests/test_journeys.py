@@ -66,7 +66,7 @@ class Journey(unittest.TestCase):
 
     def indent(self, who="site1", site="GCB", items=None, submit=True):
         items = items or [{"description": "OPC cement", "unit": "bag", "quantity": 100}, {"description": "Sand", "unit": "cum", "quantity": 10}]
-        r = self.call(who, "POST", "/indents", json={"site_id": self.site(site), "required_date": soon(), "items": items, "submit": submit})
+        r = self.call(who, "POST", "/indents", json={"site_id": self.site(site), "required_date": soon(), "items": items, "submit": submit, "allow_duplicate": True})
         return r.json()
 
     def approved_indent(self, **kw):
@@ -169,6 +169,9 @@ class Journey(unittest.TestCase):
     # -- 6. clerk cannot issue directly
     def test_06_clerk(self):
         i = self.approved_indent()
+        clerk = self.call("clerk1", "GET", "/me").json()["id"]
+        self.refused("clerk1", "POST", "/pos", "not assigned", json={"indent_id": i["id"], "vendor_id": self.vendor(), "items": []})
+        self.call("proc", "POST", "/indents/%s/assign" % i["id"], json={"buyer_id": clerk})
         p = self.po("clerk1", i, qty=10, rate=100)
         self.assertNotIn("issue", p["actions"])
         self.refused("clerk1", "POST", "/pos/%s/issue" % p["id"])
@@ -202,7 +205,7 @@ class Journey(unittest.TestCase):
         self.refused("proc", "POST", "/pos/%s/amend" % p["id"], "nothing received", json={"remarks": "x"})
         self.call("proc", "POST", "/pos/%s/close" % p["id"], json={"remarks": "Vendor cannot supply the rest"})
         d = self.call("proc", "GET", "/indents/" + i["id"]).json()
-        self.assertEqual(d["items"][0]["closed_short"], 39.5)
+        self.assertEqual(d["items"][0]["closed_short"], 80)          # damaged material does not count as received
 
     # -- 9. dispatch without a PO
     def test_09_dispatch(self):
@@ -306,7 +309,7 @@ class Journey(unittest.TestCase):
     # -- the written rules of the onboarding document that no scenario above spells out
     def test_17_written_rules(self):
         site, today = self.site("GCB"), dt.date.today()
-        mk = lambda items, date=None, who="site1", submit=True: self.call(who, "POST", "/indents", ok=False, json={"site_id": site, "required_date": date or soon(), "items": items, "submit": submit})
+        mk = lambda items, date=None, who="site1", submit=True: self.call(who, "POST", "/indents", ok=False, json={"site_id": site, "required_date": date or soon(), "items": items, "submit": submit, "allow_duplicate": True})
         good = {"description": "Cement", "unit": "bag", "quantity": 5}
         # rule 2: item with description, unit and quantity above zero; a required date that is not past
         self.assertGreaterEqual(mk([]).status_code, 400)
@@ -354,7 +357,7 @@ class Journey(unittest.TestCase):
         # indent stages: escalated to MD, then the stage of its purchase order
         i = self.indent()
         self.call("pm", "POST", "/indents/%s/escalate" % i["id"], json={"remarks": "Beyond my budget"})
-        self.assertEqual(self.call("md", "GET", "/indents/" + i["id"]).json()["stage"], "escalated_to_md")
+        self.assertEqual(self.call("md", "GET", "/indents/" + i["id"]).json()["stage"], "escalated")
         self.call("md", "POST", "/indents/%s/approve" % i["id"], json={"remarks": "ok"})
         i = self.call("proc", "GET", "/indents/" + i["id"]).json()
         self.assertEqual(i["stage"], None)
@@ -363,7 +366,7 @@ class Journey(unittest.TestCase):
         self.refused("proc", "POST", "/indents/%s/escalate" % i["id"], "remarks", json={"remarks": ""})
         self.call("proc", "POST", "/indents/%s/escalate" % i["id"], json={"remarks": "Rate looks too high for this quantity"})
         d = self.call("md", "GET", "/indents/" + i["id"]).json()
-        self.assertEqual((d["status"], d["stage"]), ("pending_approval", "escalated_to_md"))
+        self.assertEqual((d["status"], d["stage"]), ("pending_approval", "escalated"))
         self.refused("md", "POST", "/indents/%s/return" % i["id"], "remarks", json={"remarks": ""})
         self.call("md", "POST", "/indents/%s/approve" % i["id"], json={"remarks": "Go ahead"})
         self.assertTrue(any("approved" in n["text"] for n in self.call("proc", "GET", "/notifications").json()))
@@ -378,7 +381,7 @@ class Journey(unittest.TestCase):
         p = self.po("proc", i, qty=100, rate=700)                                      # about Rs 82,600: over the limit
         self.assertEqual(self.call("proc", "GET", "/indents/" + i["id"]).json()["stage"], "po_draft")
         self.call("proc", "POST", "/pos/%s/submit" % p["id"])
-        self.assertEqual(self.call("proc", "GET", "/indents/" + i["id"]).json()["stage"], "po_with_md")
+        self.assertEqual(self.call("proc", "GET", "/indents/" + i["id"]).json()["stage"], "po_pending")
         self.refused("proc", "PUT", "/pos/" + p["id"], json={"remarks": "sneaky edit"})
         self.call("md", "POST", "/pos/%s/approve" % p["id"], json={"remarks": "ok"})
         self.assertEqual(self.call("proc", "GET", "/indents/" + i["id"]).json()["stage"], "po_approved")
@@ -467,6 +470,53 @@ class Journey(unittest.TestCase):
         self.call("admin", "PUT", "/admin/users/" + p["id"], json={"password": "Temp12345"})
         me = self.c.post("/api/login", json={"identifier": "ravi.site", "password": "Temp12345"}).json()
         self.assertTrue(me["user"]["must_change_password"])
+        t2 = {"Authorization": "Bearer " + me["token"]}
+        self.assertEqual(self.c.get("/api/indents", headers=t2).status_code, 403)       # must change the password first
+        self.assertEqual(self.c.get("/api/me", headers=t2).status_code, 200)
+
+    # -- defects of 7 Dec
+    def test_20_duplicate_indent(self):
+        items = [{"description": "Binding wire", "unit": "kg", "quantity": 25}]
+        self.indent(items=items)
+        r = self.call("site1", "POST", "/indents", ok=False, json={"site_id": self.site("GCB"), "required_date": soon(), "items": items, "submit": True})
+        self.assertTrue(r.json()["detail"].startswith("DUPLICATE"))
+        self.refused("site1", "POST", "/indents", "negative", json={"site_id": self.site("GCB"), "required_date": soon(), "items": [{"description": "x", "unit": "kg", "quantity": -1}]})
+        self.refused("site1", "POST", "/indents", "years", json={"site_id": self.site("GCB"), "required_date": soon(1000), "items": items, "allow_duplicate": True})
+
+    def test_21_reverse_receipt(self):
+        i = self.approved_indent(items=[{"description": "Gravel", "unit": "cum", "quantity": 30}])
+        p = self.call("proc", "POST", "/pos/%s/issue" % self.po("proc", i, qty=30, rate=100)["id"]).json()
+        g = self.call("store1", "POST", "/receipts", json={"po_id": p["id"], "remarks": "all", "lines": [{"po_item_id": p["items"][0]["id"], "quantity": 30}]}).json()
+        self.assertEqual(self.call("proc", "GET", "/pos/" + p["id"]).json()["status"], "fulfilled")
+        self.refused("store1", "POST", "/receipts/%s/reverse" % g["id"], json={"remarks": "wrong PO"})
+        self.call("proc", "POST", "/receipts/%s/reverse" % g["id"], json={"remarks": "Booked against the wrong PO"})
+        self.assertEqual(self.call("proc", "GET", "/pos/" + p["id"]).json()["status"], "issued")
+        self.assertTrue(self.call("proc", "GET", "/receipts/" + g["id"]).json()["reversed_at"])
+
+    def test_22_admin_checks(self):
+        self.refused("admin", "POST", "/vendors", "gstin", json={"name": "ZZ Bad GST", "gstin": "36AABCG5678M1Z9"})
+        self.refused("admin", "POST", "/vendors", "10-digit", json={"name": "ZZ Bad phone", "phone": "12345"})
+        self.call("admin", "POST", "/vendors", json={"name": "ZZ Good", "gstin": "27AAPFU0939F1ZV", "phone": "+91 98480 12345"})
+        self.refused("admin", "POST", "/vendors", "already", json={"name": "zz good"})
+        self.refused("admin", "PUT", "/admin/roles/new", "key", json={"name": "ZZ", "permissions": []})
+        self.call("admin", "PUT", "/admin/roles/new", json={"key": "zz_role", "name": "ZZ role", "permissions": []})
+        self.call("admin", "DELETE", "/admin/roles/zz_role")
+        u = self.call("admin", "GET", "/org").json()["people"][0]["id"]
+        self.refused("admin", "PUT", "/admin/users/" + u, "negative", json={"po_limit": -5})
+        self.assertTrue(any(e["type"].startswith("admin.") for e in self.call("admin", "GET", "/events").json()))
+
+    def test_23_ticket_and_retry(self):
+        self.assertEqual(self.c.get("/api/lookups?token=" + self.as_("md")["Authorization"][7:]).status_code, 403)
+        i = self.indent(items=[{"description": "ZZ ticket", "unit": "no", "quantity": 1}])
+        path = "/api/pdf/indent/" + i["id"]
+        t = self.call("site1", "POST", "/ticket", json={"path": path}).json()["ticket"]
+        self.assertEqual(self.c.get(path + "?ticket=" + t).status_code, 200)
+        self.assertEqual(self.c.get(path + "?ticket=" + t).status_code, 403)            # single use
+        body = {"site_id": self.site("GCB"), "required_date": soon(), "items": [{"description": "ZZ retry", "unit": "no", "quantity": 1}], "submit": True}
+        h = dict(self.as_("site1"), **{"Idempotency-Key": "zz-1"})
+        a = self.c.post("/api/indents", headers=h, json=body).json()
+        b = self.c.post("/api/indents", headers=h, json=body).json()
+        self.assertEqual(a["id"], b["id"])
 
 
 if __name__ == "__main__":

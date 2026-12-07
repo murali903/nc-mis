@@ -25,6 +25,8 @@ def sees_company(ctx: Ctx, perm: str) -> bool:
 
 
 def can_see_indent(ctx: Ctx, i: dict, below=None) -> bool:
+    if i["status"] == "draft" and i["created_by"] != ctx.id:
+        return ctx.me.can(model.ADMIN) or ctx.id in json_list(i["involved"])   # private until it is submitted
     return visibility.reason_can_see(ctx.me, ref(i), ctx.members, below) is not None
 
 
@@ -32,6 +34,9 @@ def can_see_po(ctx: Ctx, p: dict, below=None) -> bool:
     me = ctx.me
     if p["company_id"] != me.company_id:
         return False
+    if p["status"] == "draft" and p["created_by"] != me.id:
+        # a draft is private to its author; once it has been through approval, those who acted on it keep sight of it
+        return me.can(model.ADMIN) or me.can(model.PO_CLOSE) or me.id in json_list(p["involved"])
     if p["created_by"] == me.id or p["waiting_on"] == me.id or me.id in json_list(p["involved"]):
         return True
     if sees_company(ctx, model.PO_VIEW_COMPANY) or me.can(model.PO_CREATE):
@@ -101,10 +106,12 @@ def _po_states(ctx: Ctx) -> dict:
 def indent_stage(ctx: Ctx, i: dict, sent: bool) -> str | None:
     """The finer status the process documents draw: escalated to the MD, and the stage of the indent's purchase order."""
     if i["status"] == "pending_approval" and i["escalated_by"] and i["escalated_by"] != "[]":
-        return "escalated_to_md"
+        return "escalated"
+    if i["status"] == "completed" and any(num(x["closed_short"]) > 0 for x in ind_svc.items(ctx.conn, i["id"])):
+        return "closed_short"
     if i["status"] in ("approved", "in_procurement"):
         sts = _po_states(ctx).get(i["id"], [])
-        for want, key in (("pending_approval", "po_with_md"), ("approved", "po_approved"), ("draft", "po_draft")):
+        for want, key in (("pending_approval", "po_pending"), ("approved", "po_approved"), ("draft", "po_draft")):
             if want in sts:
                 return key
         if any(s in ("issued", "partially_fulfilled", "fulfilled") for s in sts):
@@ -116,8 +123,8 @@ def indent_stage(ctx: Ctx, i: dict, sent: bool) -> str | None:
 
 def indent_row(ctx: Ctx, i: dict) -> dict:
     its = ind_svc.items(ctx.conn, i["id"])
-    asked = sum(num(x["quantity"]) for x in its) or Decimal(1)
-    done = sum(min(num(x["received"]) + num(x["closed_short"]), num(x["quantity"])) for x in its)
+    # progress is the average of each line's share done, so 10 bags of cement do not outweigh 2 tonnes of steel
+    shares = [min((num(x["received"]) + num(x["closed_short"])) / num(x["quantity"]), Decimal(1)) for x in its if num(x["quantity"]) > 0]
     s = _site_label(ctx.conn, i["site_id"])
     sent = any(num(x["dispatched"]) > 0 for x in its)
     return {"id": i["id"], "number": i["number"], "status": i["status"], "stage": indent_stage(ctx, i, sent), "priority": i["priority"], "site_id": i["site_id"],
@@ -125,7 +132,7 @@ def indent_row(ctx: Ctx, i: dict) -> dict:
             "site": s["name"], "site_code": s["code"], "required_date": i["required_date"], "purpose": i["purpose"],
             "created_by": i["created_by"], "creator": name(ctx, i["created_by"]), "waiting_on": i["waiting_on"],
             "waiting_on_name": name(ctx, i["waiting_on"]), "assigned_to_name": name(ctx, i["assigned_to"]),
-            "items": len(its), "progress": round(float(done / asked * 100)), "created_at": i["created_at"],
+            "items": len(its), "progress": round(float(sum(shares) / len(shares) * 100)) if shares else 0, "created_at": i["created_at"],
             "submitted_at": i["submitted_at"], "updated_at": i["updated_at"], "first_item": its[0]["description"] if its else None,
             "overdue": bool(i["required_date"] and i["required_date"] < today().isoformat() and i["status"] in ("approved", "in_procurement"))}
 
@@ -156,9 +163,10 @@ def indent_actions(ctx: Ctx, i: dict) -> list[str]:
             a.append("take_over")
     if st in ind_svc.LIVE_INDENT and me.can(model.PO_CREATE):
         its = ind_svc.items(ctx.conn, i["id"])
-        if any(ind_svc.open_to_order(ctx.conn, x) > 0 for x in its):
+        buyer = i["assigned_to"] == me.id or me.can(model.PO_CLOSE)
+        if buyer and any(ind_svc.open_to_order(ctx.conn, x) > 0 for x in its):
             a += ["create_po", "dispatch"]
-        if i["assigned_to"] != me.id:
+        if me.can(model.PO_CLOSE):
             a.append("assign")
         if me.can(model.PO_CLOSE):
             a.append("close_short")
@@ -184,6 +192,7 @@ def indent_detail(ctx: Ctx, indent_id: str) -> dict:
     out["items"] = its
     out["pos"] = [po_row(ctx, p) for p in db.rows(ctx.conn, "SELECT * FROM pos WHERE indent_id=? ORDER BY created_at", (indent_id,)) if can_see_po(ctx, p)]
     out["grns"] = [grn_row(ctx, g) for g in db.rows(ctx.conn, "SELECT * FROM grns WHERE indent_id=? ORDER BY received_at DESC", (indent_id,))]
+    out["version"] = i["updated_at"]
     out["documents"] = documents(ctx, "indent", indent_id)
     out["timeline"] = timeline(ctx, "indent", indent_id)
     from . import insights
@@ -203,6 +212,7 @@ def po_row(ctx: Ctx, p: dict) -> dict:
             "total": p["total"] if show else None, "delivery_date": p["delivery_date"], "created_by": p["created_by"],
             "creator": name(ctx, p["created_by"]), "waiting_on": p["waiting_on"], "waiting_on_name": name(ctx, p["waiting_on"]),
             "created_at": p["created_at"], "issued_at": p["issued_at"], "updated_at": p["updated_at"],
+            "approved_by_name": name(ctx, p.get("approved_by")), "needs_reapproval": bool(p.get("needs_reapproval")),
             "overdue": bool(p["delivery_date"] and p["delivery_date"] < today().isoformat() and p["status"] in ("issued", "partially_fulfilled"))}
 
 
@@ -223,11 +233,11 @@ def po_actions(ctx: Ctx, p: dict) -> list[str]:
             r = approvals.po_route(me.id, value if value > 0 else Decimal(1), ctx.members)
             if r.approver:
                 a.append("submit")
-            if r.can_issue_directly and p["indent_id"] and me.can(model.PO_APPROVE):
+            if r.can_issue_directly and p["indent_id"] and me.can(model.PO_APPROVE) and not p.get("needs_reapproval"):
                 a.append("issue")
         except RuleError:
             a.append("submit")
-    if st == "approved" and me.can(model.PO_CREATE):
+    if st == "approved" and me.can(model.PO_CREATE) and owner:
         a.append("issue")
     if st == "pending_approval":
         if p["waiting_on"] == me.id and p["created_by"] != me.id and me.can(model.PO_APPROVE):
@@ -236,8 +246,10 @@ def po_actions(ctx: Ctx, p: dict) -> list[str]:
             a += (["approve", "reject"] if me.covers(val) else []) + (["escalate"] if can_up else [])
         elif p["waiting_on"] and p["created_by"] != me.id and me.can(model.PO_APPROVE) and is_above(me.id, p["waiting_on"], ctx.members) and me.covers(po_svc.value_for_limit(conn, p)):
             a.append("take_over")
-    if st == "issued" and me.can(model.PO_CREATE) and not po_svc.received_anything(conn, p["id"]):
+    if st == "issued" and po_svc.can_amend(ctx, p) and not po_svc.received_anything(conn, p["id"]):
         a.append("amend")
+    if st in ("issued", "approved") and (owner or me.can(model.PO_CLOSE)):
+        a.append("cancel")
     if st in ("issued", "partially_fulfilled") and me.can(model.RECEIPT_RECORD) and p["site_id"] in me.site_ids:
         a.append("receive")
     if st in ("issued", "partially_fulfilled", "fulfilled") and me.can(model.PO_CLOSE):
@@ -256,7 +268,13 @@ def po_detail(ctx: Ctx, po_id: str) -> dict:
     out = po_row(ctx, p)
     show = rates_visible(ctx)
     its = po_svc.items(ctx.conn, po_id)
+    bad = {}
+    for r in db.rows(ctx.conn, "SELECT gi.po_item_id, gi.condition, SUM(gi.quantity) q FROM grn_items gi JOIN grns g ON g.id=gi.grn_id "
+                     "WHERE g.po_id=? AND g.reversed_at IS NULL AND gi.condition IN ('damaged','rejected') GROUP BY gi.po_item_id, gi.condition", (po_id,)):
+        bad.setdefault(r["po_item_id"], {})[r["condition"]] = float(r["q"] or 0)
     for x in its:
+        x["damaged"] = bad.get(x["id"], {}).get("damaged", 0)
+        x["rejected"] = bad.get(x["id"], {}).get("rejected", 0)
         x["line_total"] = float(po_svc.line_total(x).quantize(Decimal("0.01"))) if show else None
         if not show:
             x["rate"] = x["gst_pct"] = None
@@ -268,6 +286,7 @@ def po_detail(ctx: Ctx, po_id: str) -> dict:
     out["vendor_detail"] = db.row(ctx.conn, "SELECT * FROM vendors WHERE id=?", (p["vendor_id"],)) if p["vendor_id"] and show else None
     out["site_detail"] = db.row(ctx.conn, "SELECT s.*, o.name office_name, o.address office_address, o.city office_city, o.gstin office_gstin, o.phone office_phone, o.code office_code FROM sites s JOIN offices o ON o.id=s.office_id WHERE s.id=?", (p["site_id"],))
     out["company"] = db.row(ctx.conn, "SELECT * FROM companies WHERE id=?", (ctx.company_id,))
+    out["version"] = p["updated_at"]
     out["documents"] = documents(ctx, "po", po_id)
     out["timeline"] = timeline(ctx, "po", po_id)
     from . import insights
@@ -285,7 +304,8 @@ def grn_row(ctx: Ctx, g: dict) -> dict:
     flagged = ctx.conn.execute("SELECT COUNT(*) FROM grn_items WHERE grn_id=? AND condition<>'good'", (g["id"],)).fetchone()[0]
     return {"id": g["id"], "number": g["number"], "site": s["name"], "site_code": s["code"], "po_id": g["po_id"], "po_number": po["number"] if po else None,
             "indent_id": g["indent_id"], "indent_number": ind["number"] if ind else None, "received_by": name(ctx, g["received_by"]),
-            "received_at": g["received_at"], "flagged": flagged > 0, "challan_no": g["challan_no"]}
+            "received_at": g["received_at"], "flagged": flagged > 0, "challan_no": g["challan_no"],
+            "reversed_at": g.get("reversed_at"), "reversed_by": name(ctx, g.get("reversed_by")), "reverse_reason": g.get("reverse_reason")}
 
 
 def can_see_grn(ctx: Ctx, g: dict) -> bool:
@@ -311,6 +331,8 @@ def grn_detail(ctx: Ctx, grn_id: str) -> dict:
     out["remarks"] = g["remarks"]
     out["items"] = db.rows(ctx.conn, "SELECT description, unit, quantity, condition, note FROM grn_items WHERE grn_id=?", (grn_id,))
     out["documents"] = documents(ctx, "grn", grn_id)
+    po = db.row(ctx.conn, "SELECT status FROM pos WHERE id=?", (g["po_id"],)) if g["po_id"] else None
+    out["actions"] = ["reverse"] if (ctx.me.can(model.PO_CLOSE) and po and not g.get("reversed_at") and po["status"] not in ("closed", "cancelled")) else []
     return out
 
 
@@ -355,6 +377,9 @@ def lp_detail(ctx: Ctx, lp_id: str) -> dict:
                 "items": db.rows(ctx.conn, "SELECT description, unit, quantity, amount FROM local_purchase_items WHERE lp_id=?", (lp_id,)),
                 "documents": documents(ctx, "lp", lp_id), "timeline": timeline(ctx, "lp", lp_id)})
     out["actions"] = ["approve", "reject"] if lp["status"] == "pending_approval" and lp["waiting_on"] == ctx.id and lp["recorded_by"] != ctx.id else []
+    if (lp["status"] == "pending_approval" and lp["waiting_on"] and lp["waiting_on"] != ctx.id and lp["recorded_by"] != ctx.id
+            and ctx.me.can(model.INDENT_APPROVE) and is_above(ctx.id, lp["waiting_on"], ctx.members)):
+        out["actions"].append("take_over")
     return out
 
 
@@ -400,7 +425,7 @@ def dashboard(ctx: Ctx) -> dict:
             "overdue": sum(1 for i in indents if i["overdue"]) + sum(1 for p in pos if p["overdue"]),
             "to_issue": sum(1 for p in pos if p["status"] == "approved"),
             "awaiting_delivery": sum(1 for p in pos if p["status"] in ("issued", "partially_fulfilled")),
-            "po_value_month": sum(p["total"] or 0 for p in live_po if (p["issued_at"] or p["created_at"] or "")[:7] == month),
+            "po_value_month": sum(p["total"] or 0 for p in live_po if p["status"] in COMMITTED and (p["issued_at"] or "")[:7] == month),
             "receipts_30d": sum(1 for g in grns if (g["received_at"] or "")[:10] >= month_ago),
             "flagged_receipts": sum(1 for g in grns if g["flagged"]),
             "local_pending": sum(1 for x in lps if x["status"] == "pending_approval"),
@@ -409,9 +434,15 @@ def dashboard(ctx: Ctx) -> dict:
             "urgent": sum(1 for i in indents if i["priority"] == "urgent" and i["status"] not in ("completed", "rejected", "draft"))}
     return {"waiting": waiting, "mine": mine, "buy": buy, "more": more, "store": store, "indent_counts": status_counts, "po_counts": po_counts, "recent": recent,
             "overdue": {"indents": [i for i in indents if i["overdue"]], "pos": [p for p in pos if p["overdue"]]},
+            "flagged": [g for g in grns if g["flagged"] and not g["reversed_at"]][:10],
             "totals": {"open_indents": sum(1 for i in indents if i["status"] not in ("completed", "rejected", "draft")),
                        "open_pos": sum(1 for p in pos if p["status"] in ("issued", "partially_fulfilled", "pending_approval", "approved")),
-                       "po_value_open": sum(p["total"] or 0 for p in pos if p["status"] in ("issued", "partially_fulfilled", "approved", "pending_approval"))}}
+                       "po_value_open": sum(p["total"] or 0 for p in pos if p["status"] in ("issued", "partially_fulfilled")),
+                       "po_value_pending": sum(p["total"] or 0 for p in pos if p["status"] in ("approved", "pending_approval"))}}
+
+
+# Money counts as committed once the PO has gone to the vendor; approved-but-not-issued and pending are shown apart.
+COMMITTED = ("issued", "partially_fulfilled", "fulfilled", "closed")
 
 
 def reports(ctx: Ctx) -> dict:
@@ -431,11 +462,11 @@ def reports(ctx: Ctx) -> dict:
         days.append(d.total_seconds() / 86400)
     vendor, site, month = {}, {}, {}
     for p in visible_p.values():
-        if p["total"] is None:
+        if p["total"] is None or p["status"] not in COMMITTED:
             continue
         vendor[p["vendor"] or "Not chosen"] = vendor.get(p["vendor"] or "Not chosen", 0) + p["total"]
         site[p["site"]] = site.get(p["site"], 0) + p["total"]
-        m = (p["issued_at"] or p["created_at"])[:7]
+        m = (p["issued_at"] or p["created_at"] or "")[:7]
         month[m] = month.get(m, 0) + p["total"]
     pending = []
     for i in visible_i.values():
@@ -444,7 +475,7 @@ def reports(ctx: Ctx) -> dict:
     for p in visible_p.values():
         if p["status"] == "pending_approval":
             pending.append({"kind": "Purchase order", "id": p["id"], "number": p["number"], "since": p["updated_at"], "waiting_on": p["waiting_on_name"], "site": p["site"], "link": "#/pos/" + p["id"]})
-    flagged = [g for g in list_grns(ctx) if g["flagged"]]
+    flagged = [g for g in list_grns(ctx) if g["flagged"] and not g["reversed_at"]]
     lp_total = sum(x["total"] for x in list_lps(ctx) if x["status"] != "rejected")
     inds = list(visible_i.values())
     by_month_i = {}

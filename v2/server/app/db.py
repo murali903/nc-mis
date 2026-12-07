@@ -305,6 +305,24 @@ def _migrate(conn) -> None:
     elif "item_id" not in {r[1] for r in conn.execute("PRAGMA table_info(documents)").fetchall()}:
         conn.execute("ALTER TABLE documents ADD COLUMN item_id TEXT")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_members_username ON members(lower(username))")
+    for table, cols in LATER_COLUMNS.items():
+        have = None if USE_PG else {r[1] for r in conn.execute("PRAGMA table_info(%s)" % table).fetchall()}
+        for col, typ in cols:
+            if USE_PG:
+                conn.execute("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s" % (table, col, typ))
+            elif col not in have:
+                conn.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, col, typ))
+    conn.execute("CREATE TABLE IF NOT EXISTS request_keys (key TEXT PRIMARY KEY, member_id TEXT NOT NULL, result TEXT, at TEXT NOT NULL)")
+
+
+# Columns added after the first release, brought in on start (idempotent).
+LATER_COLUMNS = {
+    "pos": [("approved_by", "TEXT"), ("needs_reapproval", "INTEGER NOT NULL DEFAULT 0"), ("amend_count", "INTEGER NOT NULL DEFAULT 0")],
+    "grns": [("reversed_at", "TEXT"), ("reversed_by", "TEXT"), ("reverse_reason", "TEXT")],
+    "members": [("updated_at", "TEXT")],
+    "local_purchases": [("escalated_by", "TEXT NOT NULL DEFAULT '[]'")],
+    "roles": [("active", "INTEGER NOT NULL DEFAULT 1")],
+}
 
 
 def init(conn) -> None:

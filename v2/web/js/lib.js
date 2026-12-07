@@ -93,16 +93,19 @@ export const session = {
   set(t) { forgetCache(); token = t; try { t ? localStorage.setItem('mis_token', t) : localStorage.removeItem('mis_token'); } catch (e) { /* ignore */ } },
 };
 export class ApiError extends Error { constructor(m, status) { super(m); this.status = status; } }
-export async function api(method, path, body) {
+export async function api(method, path, body, key) {
   const opt = { method, headers: {} };
   if (token) opt.headers.Authorization = 'Bearer ' + token;
+  if (key) opt.headers['Idempotency-Key'] = key;
   if (body instanceof FormData) opt.body = body;
   else if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
   let res;
   try { res = await fetch('/api' + path, opt); } catch (e) { throw new ApiError('Cannot reach the server. Check your connection.', 0); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 504 || res.status === 502) throw new ApiError('The server took too long to answer. Check the list before trying again: the change may already have been saved.', res.status);
     const msg = typeof data.detail === 'string' ? data.detail : (Array.isArray(data.detail) ? 'Some fields are missing or invalid' : 'Something went wrong');
+    if (res.status === 403 && /change your password/i.test(msg) && location.hash !== '#/profile') { location.hash = '#/profile'; }
     if (res.status === 403 && /sign in again/i.test(msg)) { session.set(null); location.hash = '#/login'; location.reload(); }
     throw new ApiError(msg, res.status);
   }
@@ -128,7 +131,16 @@ export async function GET(p) {
   }
   return (await fetchFresh()).d;
 }
-const writer = (m) => async (p, b) => { try { return await api(m, p, b); } finally { forgetCache(); } };
+// Every change carries a one-time key. If the connection drops or times out, it is sent once more with the same
+// key, and the server returns the first answer instead of saving the change twice.
+const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+const writer = (m) => async (p, b) => {
+  const key = newKey();
+  try {
+    try { return await api(m, p, b, key); }
+    catch (e) { if (e.status === 0 || e.status === 502 || e.status === 504) { if (b instanceof FormData) throw e; return await api(m, p, b, key); } throw e; }
+  } finally { forgetCache(); }
+};
 export const POST = (p, b) => writer('POST')(p, b || {});
 export const PUT = (p, b) => writer('PUT')(p, b || {});
 export const DEL = (p) => writer('DELETE')(p);
@@ -137,20 +149,24 @@ export const DEL = (p) => writer('DELETE')(p);
 export const inr = (n) => n == null ? '' : 'Rs. ' + Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export const num = (n) => n == null ? '' : Number(n).toLocaleString('en-IN', { maximumFractionDigits: 3 });
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// Stored times are UTC ("2026-12-07 05:30:00"); plain dates ("2026-12-07") are calendar dates. Both are shown as in India.
+const asTime = (s) => { const t = String(s).replace(' ', 'T'); return new Date(/T\d/.test(t) && !/(Z|[+-]\d\d:?\d\d)$/.test(t) ? t + 'Z' : t); };
+const IST = (d) => new Date(d.getTime() + (330 + d.getTimezoneOffset()) * 60000);
 export function fdate(s) {
   if (!s) return '';
-  const d = new Date(String(s).replace(' ', 'T'));
+  const raw = String(s);
+  const d = /[ T]\d/.test(raw) ? IST(asTime(raw)) : new Date(raw.slice(0, 10) + 'T00:00:00');
   return isNaN(d) ? s : d.getDate() + ' ' + MON[d.getMonth()] + ' ' + d.getFullYear();
 }
 export function fdatetime(s) {
   if (!s) return '';
-  const d = new Date(String(s).replace(' ', 'T'));
+  const d = asTime(s);
   if (isNaN(d)) return s;
-  const t = d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+  const t = d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' });
   return fdate(s) + ', ' + t.toUpperCase();
 }
 export function ago(s) {
-  const d = new Date(String(s).replace(' ', 'T')); if (isNaN(d)) return '';
+  const d = asTime(s); if (isNaN(d)) return '';
   const m = Math.round((Date.now() - d) / 60000);
   if (m < 1) return 'just now'; if (m < 60) return m + ' min ago';
   if (m < 1440) return Math.round(m / 60) + ' h ago'; return Math.round(m / 1440) + ' d ago';
@@ -175,7 +191,7 @@ const ST = {
   draft: ['Draft', 'neutral'], pending_approval: ['Pending approval', 'warn'], returned_for_revision: ['Returned', 'warn'],
   rejected: ['Rejected', 'danger'], approved: ['Approved', 'info'], in_procurement: ['In procurement', 'info'], completed: ['Completed', 'success'],
   issued: ['Issued', 'info'], partially_fulfilled: ['Part received', 'warn'], fulfilled: ['Fulfilled', 'success'], closed: ['Closed', 'neutral'],
-  cancelled: ['Cancelled', 'neutral'], escalated_to_md: ['Escalated to MD', 'warn'], po_draft: ['PO draft', 'info'], po_with_md: ['PO with MD', 'warn'],
+  cancelled: ['Cancelled', 'neutral'], escalated: ['Escalated', 'warn'], closed_short: ['Closed short', 'neutral'], po_draft: ['PO draft', 'info'], po_pending: ['PO awaiting approval', 'warn'],
   po_approved: ['PO approved', 'info'], po_issued: ['PO issued', 'info'], dispatched: ['Dispatched', 'info'],
 };
 export const statusLabel = (s) => (ST[s] || [s.replace(/_/g, ' ')])[0];
@@ -340,22 +356,39 @@ export function timelineView(items) {
     h('div', { class: 'tl-dot' }), h('div', { class: 'tl-body' }, h('div', { class: 'tl-top' }, h('strong', null, t.action), h('span', { class: 'muted small' }, fdatetime(t.at))),
       h('div', { class: 'muted small' }, t.actor), t.remarks ? h('div', { class: 'tl-remarks' }, t.remarks) : null))));
 }
-const fileUrl = (d) => '/api/documents/' + d.id + '/file?token=' + encodeURIComponent(session.token);
+// Documents open through a one-time link that lasts two minutes, so the sign-in token never goes into a URL
+// (where it would sit in browser history and server logs).
+export async function openDoc(path, download) {
+  const win = download ? null : window.open('', '_blank');
+  try {
+    const { ticket } = await api('POST', '/ticket', { path });
+    const url = path + '?ticket=' + encodeURIComponent(ticket) + (download ? '&download=1' : '');
+    if (win) win.location = url; else location.href = url;
+  } catch (e) { if (win) win.close(); toast(e.message, 'err'); }
+}
+// An image shown on the page is fetched with the sign-in header and drawn from memory.
+export function authImage(path, attrs) {
+  const img = h('img', attrs);
+  fetch(path, { headers: { Authorization: 'Bearer ' + token } }).then((r) => r.ok ? r.blob() : null).then((b) => { if (b) img.src = URL.createObjectURL(b); }).catch(() => {});
+  return img;
+}
+const filePath = (d) => '/api/documents/' + d.id + '/file';
+const docLink = (path, dl, attrs, ...kids) => h('a', Object.assign({ href: '#', onclick: (e) => { e.preventDefault(); openDoc(path, dl); } }, attrs), ...kids);
 export function fileLink(d) {
-  return h('a', { class: 'file', href: fileUrl(d), target: '_blank', rel: 'noopener', title: 'View ' + d.filename }, icon('clip', 15), d.filename);
+  return docLink(filePath(d), false, { class: 'file', title: 'View ' + d.filename }, icon('clip', 15), d.filename);
 }
 // View and download actions for a stored file
 export function fileActions(d) {
   return h('span', { class: 'file-actions' },
-    h('a', { class: 'icon-btn', href: fileUrl(d), target: '_blank', rel: 'noopener', title: 'View', 'aria-label': 'View ' + d.filename }, icon('eye', 15)),
-    h('a', { class: 'icon-btn', href: fileUrl(d), download: d.filename, title: 'Download', 'aria-label': 'Download ' + d.filename }, icon('download', 15)));
+    docLink(filePath(d), false, { class: 'icon-btn', title: 'View', 'aria-label': 'View ' + d.filename }, icon('eye', 15)),
+    docLink(filePath(d), true, { class: 'icon-btn', title: 'Download', 'aria-label': 'Download ' + d.filename }, icon('download', 15)));
 }
 // "View PDF" and "Download PDF" for a generated document: kind is grn, po, indent or local
 export function pdfButtons(kind, id) {
-  const url = (dl) => '/api/pdf/' + kind + '/' + id + '?token=' + encodeURIComponent(session.token) + (dl ? '&download=1' : '');
+  const path = '/api/pdf/' + kind + '/' + id;
   return h('span', { class: 'pdf-actions no-print' },
-    h('a', { class: 'btn', href: url(false), target: '_blank', rel: 'noopener' }, icon('eye', 16), 'View PDF'),
-    h('a', { class: 'btn', href: url(true) }, icon('download', 16), 'Download PDF'));
+    docLink(path, false, { class: 'btn' }, icon('eye', 16), 'View PDF'),
+    docLink(path, true, { class: 'btn' }, icon('download', 16), 'Download PDF'));
 }
 export const DOC_KINDS = [['drawing', 'Drawing'], ['shop_drawing', 'Shop Drawing'], ['sketch', 'Sketch'], ['specification', 'Specification'], ['photo', 'Photo'], ['quotation', 'Quotation'],
   ['comparative_statement', 'Comparative Statement'], ['purchase_order', 'Purchase Order'], ['proforma_invoice', 'Proforma Invoice'], ['estimate', 'Estimate'], ['delivery_challan', 'Delivery Challan'], ['other', 'Other']];

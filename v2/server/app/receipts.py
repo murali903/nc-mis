@@ -4,13 +4,18 @@ from __future__ import annotations
 from decimal import Decimal
 
 from . import db, indents
-from .core import (inr, Ctx, Forbidden, add_involved, clean, emit, get_or_404, log, need, next_lp_number, next_number,
-                   notify, now, num, parse_date, req, setting, today)
+import json
+
+from .core import (inr, Ctx, Forbidden, add_involved, clean, emit, get_or_404, json_list, log, money2, need, next_lp_number, next_number,
+                   notify, now, num, parse_date, qty3, req, setting, today)
 from .domain import approvals, model
-from .domain.hierarchy import chain_above
+from .domain.hierarchy import chain_above, is_above
 from .domain.model import RuleError
 
 CONDITIONS = ("good", "partially_damaged", "damaged", "rejected")
+# The rule (D13): good and partly damaged material is accepted and counts as received. Damaged and rejected
+# material is not accepted: it stays outstanding on the order until the vendor replaces it.
+ACCEPTED = ("good", "partially_damaged")
 
 
 def _procurement(ctx: Ctx, extra=()) -> list:
@@ -49,7 +54,7 @@ def receive(ctx: Ctx, data: dict) -> dict:
 
     lines, flagged = [], False
     for ln in data.get("lines") or []:
-        q = num(ln.get("quantity"))
+        q = qty3(ln.get("quantity"), "Quantity received")
         if q == 0:
             continue
         if q < 0:
@@ -85,7 +90,7 @@ def receive(ctx: Ctx, data: dict) -> dict:
     for item, q, cond, note in lines:
         conn.execute("INSERT INTO grn_items(id, grn_id, po_item_id, indent_item_id, description, unit, quantity, condition, note) VALUES (?,?,?,?,?,?,?,?,?)",
                      (db.new_id(), grn_id, item["id"] if po_id else None, (item["indent_item_id"] if po_id else item["id"]), item["description"], item["unit"], float(q), cond, note or None))
-        accepted = float(q) if cond != "rejected" else 0.0
+        accepted = float(q) if cond in ACCEPTED else 0.0
         if not accepted:
             continue
         if po_id:
@@ -99,7 +104,8 @@ def receive(ctx: Ctx, data: dict) -> dict:
 
     if po_id:
         its = db.rows(conn, "SELECT quantity, received FROM po_items WHERE po_id=?", (po_id,))
-        status = "fulfilled" if all(num(i["received"]) >= num(i["quantity"]) for i in its) else "partially_fulfilled"
+        got = any(num(i["received"]) > 0 for i in its)      # damaged or rejected material alone leaves the PO open as issued
+        status = "fulfilled" if all(num(i["received"]) >= num(i["quantity"]) for i in its) else ("partially_fulfilled" if got else "issued")
         conn.execute("UPDATE pos SET status=?, updated_at=? WHERE id=?", (status, now(), po_id))
         log(conn, "po", po_id, ctx.id, "Received: GRN %s" % number, remarks)
     if indent_id:
@@ -107,11 +113,56 @@ def receive(ctx: Ctx, data: dict) -> dict:
         indents.check_complete(conn, indent_id, ctx.id, ctx.company_id)
     ind_row = db.row(conn, "SELECT * FROM indents WHERE id=?", (indent_id,)) if indent_id else None
     who = _procurement(ctx, [po["created_by"]] if po_id else [ind_row["assigned_to"]] if ind_row else [])
+    what = ", ".join("%s %s %s%s" % (format(q.normalize(), "f"), it["unit"], it["description"], "" if c == "good" else " (%s)" % c.replace("_", " ")) for it, q, c, _ in lines)
     if flagged:
-        notify(conn, who, "GRN %s has damaged or rejected material: please follow up with the vendor" % number, "#/receipts/" + grn_id, skip=ctx.id)
+        top = [m.id for m in ctx.members.values() if m.active and m.po_limit is None and m.can(model.PO_APPROVE)]   # the MD
+        notify(conn, list(who) + top, "GRN %s has damaged or rejected material: %s. Please follow up with the vendor." % (number, what), "#/receipts/" + grn_id, skip=ctx.id)
     else:
-        notify(conn, who if po_id else [], "GRN %s recorded at site" % number, "#/receipts/" + grn_id, skip=ctx.id)
+        notify(conn, who if po_id else [], "GRN %s recorded at site: %s" % (number, what), "#/receipts/" + grn_id, skip=ctx.id)
+    if ind_row:
+        notify(conn, [ind_row["created_by"]] + json_list(ind_row["involved"]), "Material received on your indent %s (GRN %s): %s" % (ind_row["number"], number, what), "#/receipts/" + grn_id, skip=ctx.id)
     emit(ctx, "grn.recorded", "grn", grn_id, ctx.id, ctx.company_id, number=number, flagged=flagged)
+    return db.row(conn, "SELECT * FROM grns WHERE id=?", (grn_id,))
+
+
+def reverse(ctx: Ctx, grn_id: str, remarks: str) -> dict:
+    """Undo a receipt entered by mistake: the quantities go back to outstanding. The procurement manager does it,
+    with a reason; the storekeeper who recorded it and procurement are told."""
+    need(ctx, model.PO_CLOSE, "reverse a receipt (the procurement manager does this)")
+    conn = ctx.conn
+    g = get_or_404(conn, "grns", grn_id, ctx.company_id, "Receipt")
+    if g["reversed_at"]:
+        raise RuleError("This receipt has already been reversed")
+    if not clean(remarks):
+        raise RuleError("Say why the receipt is being reversed")
+    if g["po_id"]:
+        po = db.row(conn, "SELECT * FROM pos WHERE id=?", (g["po_id"],))
+        if po["status"] in ("closed", "cancelled"):
+            raise RuleError("The purchase order is %s, so a receipt on it can no longer be reversed" % po["status"])
+    for gi in db.rows(conn, "SELECT * FROM grn_items WHERE grn_id=?", (grn_id,)):
+        if gi["condition"] not in ACCEPTED:
+            continue
+        q = float(gi["quantity"])
+        if gi["po_item_id"]:
+            conn.execute("UPDATE po_items SET received=MAX(received-?,0) WHERE id=?" if not db.USE_PG else "UPDATE po_items SET received=GREATEST(received-?,0) WHERE id=?", (q, gi["po_item_id"]))
+            if gi["indent_item_id"]:
+                conn.execute("UPDATE indent_items SET received=received-? WHERE id=?", (q, gi["indent_item_id"]))
+        elif gi["indent_item_id"]:
+            conn.execute("UPDATE indent_items SET received=received-?, dispatch_received=dispatch_received-? WHERE id=?", (q, q, gi["indent_item_id"]))
+    conn.execute("UPDATE grns SET reversed_at=?, reversed_by=?, reverse_reason=? WHERE id=?", (now(), ctx.id, clean(remarks), grn_id))
+    if g["po_id"]:
+        its = db.rows(conn, "SELECT quantity, received FROM po_items WHERE po_id=?", (g["po_id"],))
+        got = any(num(i["received"]) > 0 for i in its)
+        status = "fulfilled" if all(num(i["received"]) >= num(i["quantity"]) for i in its) else ("partially_fulfilled" if got else "issued")
+        conn.execute("UPDATE pos SET status=?, updated_at=? WHERE id=?", (status, now(), g["po_id"]))
+        log(conn, "po", g["po_id"], ctx.id, "Receipt %s reversed" % g["number"], clean(remarks))
+    if g["indent_id"]:
+        ind = db.row(conn, "SELECT * FROM indents WHERE id=?", (g["indent_id"],))
+        if ind["status"] == "completed":
+            conn.execute("UPDATE indents SET status='in_procurement', completed_at=NULL, updated_at=? WHERE id=?", (now(), ind["id"]))
+        log(conn, "indent", g["indent_id"], ctx.id, "Receipt %s reversed" % g["number"], clean(remarks))
+    notify(conn, [g["received_by"]] + _procurement(ctx), "GRN %s was reversed by %s: %s" % (g["number"], ctx.me.name, clean(remarks)), "#/receipts/" + grn_id, skip=ctx.id)
+    emit(ctx, "grn.reversed", "grn", grn_id, ctx.id, ctx.company_id, number=g["number"])
     return db.row(conn, "SELECT * FROM grns WHERE id=?", (grn_id,))
 
 
@@ -131,7 +182,7 @@ def record_local(ctx: Ctx, data: dict) -> dict:
     its = []
     for n, it in enumerate(data.get("items") or [], 1):
         desc = clean(it.get("description"))
-        q, amt = num(it.get("quantity")), num(it.get("amount"))
+        q, amt = qty3(it.get("quantity"), "Item %d: quantity" % n), money2(it.get("amount"), "Item %d: amount" % n)
         if not desc and q == 0 and amt == 0:
             continue
         if not desc or not clean(it.get("unit")):
@@ -170,6 +221,26 @@ def _lp_approver(ctx: Ctx, site_id: str):
     return approvals.indent_approver(ctx.id, ctx.members)
 
 
+def take_over_local(ctx: Ctx, lp_id: str, remarks: str) -> dict:
+    """Anyone above the approver may take a waiting local purchase over, as for indents and orders."""
+    conn = ctx.conn
+    lp = get_or_404(conn, "local_purchases", lp_id, ctx.company_id, "Local purchase")
+    if lp["status"] != "pending_approval" or not lp["waiting_on"]:
+        raise RuleError("This local purchase is not waiting on anyone")
+    if not ctx.me.can(model.INDENT_APPROVE) or lp["recorded_by"] == ctx.id:
+        raise Forbidden("You cannot take this over")
+    if not is_above(ctx.id, lp["waiting_on"], ctx.members):
+        raise Forbidden("You can only take over work waiting on someone who reports to you")
+    if not clean(remarks):
+        raise RuleError("Say why you are taking this over")
+    prev = ctx.members[lp["waiting_on"]].name
+    tell = json_list(lp.get("escalated_by")) + [lp["waiting_on"]]
+    conn.execute("UPDATE local_purchases SET waiting_on=?, escalated_by=? WHERE id=?", (ctx.id, json.dumps(tell), lp_id))
+    log(conn, "lp", lp_id, ctx.id, "Taken over from %s" % prev, clean(remarks))
+    notify(conn, [lp["waiting_on"], lp["recorded_by"]], "%s took over local purchase %s from %s: %s" % (ctx.me.name, lp["number"], prev, clean(remarks)), "#/local/" + lp_id, skip=ctx.id)
+    return db.row(conn, "SELECT * FROM local_purchases WHERE id=?", (lp_id,))
+
+
 def decide_local(ctx: Ctx, lp_id: str, approve: bool, remarks: str) -> dict:
     conn = ctx.conn
     lp = get_or_404(conn, "local_purchases", lp_id, ctx.company_id, "Local purchase")
@@ -185,7 +256,7 @@ def decide_local(ctx: Ctx, lp_id: str, approve: bool, remarks: str) -> dict:
     conn.execute("UPDATE local_purchases SET status=?, decided_by=?, decision_remarks=?, decided_at=?, waiting_on=NULL WHERE id=?",
                  (status, ctx.id, clean(remarks), now(), lp_id))
     log(conn, "lp", lp_id, ctx.id, status.capitalize(), clean(remarks))
-    notify(conn, [lp["recorded_by"]], "Local purchase %s was %s by %s" % (lp["number"], status, ctx.me.name), "#/local/" + lp_id, skip=ctx.id)
+    notify(conn, [lp["recorded_by"]] + json_list(lp.get("escalated_by")), "Local purchase %s was %s by %s: %s" % (lp["number"], status, ctx.me.name, clean(remarks)), "#/local/" + lp_id, skip=ctx.id)
     if approve:
         top = [m.id for m in ctx.members.values() if m.po_limit is None and m.can(model.PO_APPROVE)]
         notify(conn, top, "Local purchase %s (Rs. %s) approved by %s" % (lp["number"], inr(lp["total"]), ctx.me.name), "#/local/" + lp_id, skip=ctx.id)

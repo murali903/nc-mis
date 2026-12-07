@@ -1,4 +1,4 @@
-import { pdfButtons, fileActions, h, icon, GET, POST, api, badge, fdate, fdatetime, num, inr, field, select, section, empty, pageHead, kv, listTable, timelineView, fileLink, askRemarks, run, toast, rowsEditor, session } from './lib.js';
+import { pdfButtons, fileActions, h, icon, GET, POST, api, badge, fdate, fdatetime, num, inr, field, select, section, empty, pageHead, kv, listTable, timelineView, fileLink, askRemarks, run, toast, rowsEditor, session, openDoc, authImage } from './lib.js';
 import { S, can, mySites } from './state.js';
 
 export const stockRoutes = [['/receipts', grnList], ['/receipts/new', pickReceivable], ['/receipts/new/:kind/:id', receiveForm], ['/receipts/:id', grnDetail],
@@ -73,10 +73,17 @@ async function grnDetail({ id }) {
   const g = await GET('/receipts/' + id);
   const images = g.documents.filter((d) => /^image\//.test(d.mime || ''));
   return h('div', null, h('div', { class: 'print-head' }, h('img', { src: 'img/navya-logo.png', alt: '' }), h('div', null, h('b', null, S.me.company.name), h('div', null, 'Goods Receipt Note ' + g.number))), h('button', { class: 'back', onclick: () => { location.hash = '#/receipts'; } }, 'All receipts'),
-    pageHead(g.number, g.site + ' · ' + fdatetime(g.received_at), pdfButtons('grn', g.id), h('button', { class: 'btn', onclick: () => window.print() }, icon('printer', 16), 'Print')),
+    pageHead(g.number, g.site + ' · ' + fdatetime(g.received_at), pdfButtons('grn', g.id), h('button', { class: 'btn', onclick: () => window.print() }, icon('printer', 16), 'Print'),
+      (g.actions || []).includes('reverse') ? h('button', { class: 'btn danger', onclick: async (e) => {
+        const v = await askRemarks({ title: 'Reverse ' + g.number, label: 'Why is this receipt being reversed', hint: 'The quantities come off the purchase order and the indent. The receipt stays on record, marked reversed.', confirm: 'Reverse receipt', danger: true });
+        if (v == null) return;
+        const r = await run(e.currentTarget, () => POST('/receipts/' + id + '/reverse', { remarks: v }), 'Receipt reversed');
+        if (r) window.dispatchEvent(new HashChangeEvent('hashchange'));
+      } }, icon('undo', 16), 'Reverse') : null),
+    g.reversed_at ? h('div', { class: 'callout bad' }, icon('xc'), h('div', null, h('b', null, 'Reversed by ' + g.reversed_by + ' on ' + fdatetime(g.reversed_at) + ': '), g.reverse_reason || '')) : null,
     h('div', { class: 'grid main-side' }, h('div', null, section('Material received', h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', null, h('tr', null, ['Material', 'Unit', 'Quantity', 'Condition', 'Note'].map((t, k) => h('th', { class: k === 2 ? 'num' : '' }, t)))),
       h('tbody', null, g.items.map((x) => h('tr', null, h('td', null, x.description), h('td', null, x.unit), h('td', { class: 'num' }, num(x.quantity)), h('td', null, h('span', { class: 'badge ' + (x.condition === 'good' ? 'success' : 'danger') }, x.condition)), h('td', null, x.note || ''))))))),
-      images.length ? section('Photos', h('div', { style: 'display:flex;gap:10px;flex-wrap:wrap' }, images.map((d) => h('a', { href: '/api/documents/' + d.id + '/file?token=' + encodeURIComponent(session.token), target: '_blank' }, h('img', { src: '/api/documents/' + d.id + '/file?token=' + encodeURIComponent(session.token), alt: d.filename, style: 'height:120px;border-radius:4px;border:1px solid var(--border)' }))))) : null),
+      images.length ? section('Photos', h('div', { style: 'display:flex;gap:10px;flex-wrap:wrap' }, images.map((d) => h('a', { href: '#', onclick: (e) => { e.preventDefault(); openDoc('/api/documents/' + d.id + '/file'); } }, authImage('/api/documents/' + d.id + '/file', { alt: d.filename, style: 'height:120px;border-radius:4px;border:1px solid var(--border)' }))))) : null),
       h('div', null, section('Details', kv([['Against', g.po_id ? h('a', { href: '#/pos/' + g.po_id, class: 'mono' }, g.po_number) : h('a', { href: '#/indents/' + g.indent_id, class: 'mono' }, g.indent_number)], ['Indent', g.po_id && g.indent_id ? h('a', { href: '#/indents/' + g.indent_id, class: 'mono' }, g.indent_number) : null], ['Site', g.site], ['Received by', g.received_by], ['Challan', g.challan_no], ['Remarks', g.remarks]])),
         g.documents.length ? section('Files', h('ul', { class: 'files' }, g.documents.map((d) => h('li', null, fileLink(d), fileActions(d))))) : null)));
 }
@@ -126,6 +133,7 @@ async function lpDetail({ id }) {
   const act = (a, cfg, msg) => async (e) => { const v = await askRemarks(cfg); if (v == null) return; const r = await run(e.currentTarget, () => POST('/local/' + id + '/' + a, { remarks: v }), msg); if (r) window.dispatchEvent(new HashChangeEvent('hashchange')); };
   const b = [];
   if (l.actions.includes('approve')) b.push(h('button', { class: 'btn ok', onclick: act('approve', { title: 'Approve ' + l.number, label: 'Remarks', hint: 'The MD is told.', confirm: 'Approve' }, 'Approved') }, icon('check', 16), 'Approve'));
+  if (l.actions.includes('take_over')) b.push(h('button', { class: 'btn', onclick: act('take-over', { title: 'Take over ' + l.number, label: 'Why are you taking this over', hint: 'It is waiting on ' + l.waiting_on_name + '. The takeover is recorded and they are told.', confirm: 'Take over' }, 'You now hold this purchase') }, icon('usercheck', 16), 'Take over'));
   if (l.actions.includes('reject')) b.push(h('button', { class: 'btn danger', onclick: act('reject', { title: 'Reject ' + l.number, label: 'Reason', confirm: 'Reject', danger: true }, 'Rejected') }, icon('xc', 16), 'Reject'));
   return h('div', null, h('button', { class: 'back', onclick: () => { location.hash = '#/local'; } }, 'All local purchases'), pageHead(l.number, l.vendor_name + ' · ' + l.site, lpBadge(l.status), h('strong', { style: 'font-size:18px' }, inr(l.total)), pdfButtons('local', l.id)),
     l.status === 'pending_approval' ? h('div', { class: 'callout info' }, icon('clock'), h('div', null, h('b', null, 'Waiting for ' + l.waiting_on_name + '.'))) : null,

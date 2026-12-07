@@ -136,20 +136,51 @@ _IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 
 
 def ist() -> dt.datetime:
-    """Current time in India (the servers run on UTC), without a time zone attached."""
+    """Current time in India, without a time zone attached (for India-date checks and labels)."""
     return dt.datetime.now(_IST).replace(tzinfo=None)
 
 
 def now() -> str:
-    return ist().strftime("%Y-%m-%d %H:%M:%S")
+    """Every stored time is UTC, in the same form as the database default; screens convert to India time."""
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def to_ist(stamp) -> Optional[dt.datetime]:
+    """A stored UTC time as India time."""
+    if not stamp:
+        return None
+    try:
+        d = dt.datetime.fromisoformat(str(stamp).replace(" ", "T")[:19])
+    except ValueError:
+        return None
+    return d + dt.timedelta(hours=5, minutes=30)
 
 
 def today() -> dt.date:
+    """Date checks (past required date, future bill date) use the date in India."""
     return ist().date()
 
 
-def num(v) -> Decimal:
-    return Decimal(str(v or 0))
+def num(v, label: str = "") -> Decimal:
+    if v is None or v == "":
+        return Decimal(0)
+    try:
+        d = Decimal(str(v).strip())
+    except Exception:
+        raise RuleError("%s must be a number" % (label or ("'%s'" % str(v)[:20])))
+    if not d.is_finite():
+        raise RuleError("%s must be a number" % (label or "The value"))
+    return d
+
+
+def qty3(v, label: str = "Quantity") -> Decimal:
+    """Quantities are kept to 3 decimals."""
+    return num(v, label).quantize(Decimal("0.001"))
+
+
+def money2(v, label: str = "Amount") -> Decimal:
+    """Money is kept to 2 decimals."""
+    return num(v, label).quantize(Decimal("0.01"))
 
 
 def money(v) -> float:
@@ -212,6 +243,11 @@ def notify(conn, member_ids: Iterable[Optional[str]], text: str, link: str, skip
         active = db.row(conn, "SELECT active FROM members WHERE id=?", (mid,))
         if active and active["active"]:
             conn.execute("INSERT INTO notifications(member_id, text, link, at) VALUES (?,?,?,?)", (mid, text, link, now()))
+
+
+def audit(ctx: "Ctx", what: str, entity_type: str, entity_id: str, **changes) -> None:
+    """An administration change, recorded in the activity log with who, when, and old and new values."""
+    emit(ctx, "admin." + what, entity_type, entity_id, ctx.id, ctx.company_id, **changes)
 
 
 def emit(ctx_or_conn, etype: str, entity_type: str, entity_id: str, actor: Optional[str], company_id: str, **payload) -> None:

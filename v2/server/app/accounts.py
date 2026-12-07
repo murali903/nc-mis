@@ -58,9 +58,10 @@ def find_by_identifier(conn, identifier: str):
     return db.row(conn, "SELECT * FROM members WHERE lower(email)=? OR lower(username)=?", (ident, ident))
 
 
-def login(conn, identifier: str, password: str) -> str:
+def login(conn, identifier: str, password: str, addr: str = "") -> str:
     import secrets
-    key = clean(identifier).lower()
+    # Throttled per account and address, so someone who knows an email cannot lock that person out from elsewhere.
+    key = clean(identifier).lower() + "|" + (addr or "")
     _throttle(key)
     r = find_by_identifier(conn, identifier)
     if not r or not check_password(password or "", r["password_hash"]):

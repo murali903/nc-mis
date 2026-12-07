@@ -8,7 +8,7 @@ from decimal import Decimal
 
 from . import db
 from .core import (Ctx, Forbidden, NotFound, add_involved, clean, emit, get_or_404, json_list, log,
-                   members_with, need, next_number, notify, now, num, parse_date, req, today)
+                   members_with, need, next_number, notify, now, num, parse_date, qty3, req, today)
 from .domain import approvals, model
 from .domain.hierarchy import is_above
 from .domain.model import RuleError
@@ -42,30 +42,61 @@ def open_to_order(conn, item: dict, exclude_po: str | None = None) -> Decimal:
     return max(left, Decimal(0))
 
 
+MAX_QTY = Decimal("1000000")
+
+
 def _items_in(raw, strict: bool) -> list[dict]:
     out = []
     for it in raw or []:
         desc, unit = clean(it.get("description")), clean(it.get("unit"))
-        q = num(it.get("quantity"))
+        n = len(out) + 1
+        q = qty3(it.get("quantity"), "Item %d: quantity" % n)
         if not desc and not unit and q == 0:
             continue
+        if q < 0:
+            raise RuleError("Item %d: quantity cannot be negative" % n)
+        if q > MAX_QTY:
+            raise RuleError("Item %d: %s is more than any site would ask for. Check the quantity." % (n, format(q.normalize(), "f")))
         if strict:
-            n = len(out) + 1
             if not desc:
                 raise RuleError("Item %d: description is required" % n)
             if q <= 0:
                 raise RuleError("Item %d: quantity must be more than zero" % n)
             if not unit:
                 raise RuleError("Item %d: unit is required" % n)
-        out.append({"description": desc, "unit": unit, "quantity": float(q), "remarks": clean(it.get("remarks")) or None})
+        out.append({"id": clean(it.get("id")) or None, "description": desc, "unit": unit, "quantity": float(q), "remarks": clean(it.get("remarks")) or None})
     return out
 
 
 def _write_items(conn, indent_id: str, its: list[dict]) -> None:
-    conn.execute("DELETE FROM indent_items WHERE indent_id=?", (indent_id,))
+    """Lines keep their ids across saves, so files tied to a line stay tied to it."""
+    have = {r["id"] for r in db.rows(conn, "SELECT id FROM indent_items WHERE indent_id=?", (indent_id,))}
+    keep = set()
     for n, it in enumerate(its, 1):
-        conn.execute("INSERT INTO indent_items(id, indent_id, line_no, description, unit, quantity, remarks) VALUES (?,?,?,?,?,?,?)",
-                     (db.new_id(), indent_id, n, it["description"], it["unit"], it["quantity"], it["remarks"]))
+        if it.get("id") in have and it["id"] not in keep:
+            conn.execute("UPDATE indent_items SET line_no=?, description=?, unit=?, quantity=?, remarks=? WHERE id=?",
+                         (n, it["description"], it["unit"], it["quantity"], it["remarks"], it["id"]))
+            keep.add(it["id"])
+        else:
+            conn.execute("INSERT INTO indent_items(id, indent_id, line_no, description, unit, quantity, remarks) VALUES (?,?,?,?,?,?,?)",
+                         (db.new_id(), indent_id, n, it["description"], it["unit"], it["quantity"], it["remarks"]))
+    gone = have - keep
+    for iid in gone:
+        conn.execute("UPDATE documents SET item_id=NULL WHERE item_id=?", (iid,))
+        conn.execute("DELETE FROM indent_items WHERE id=?", (iid,))
+
+
+def _changes(before: list[dict], after: list[dict]) -> list[str]:
+    b = {i["description"].strip().lower(): i for i in before}
+    a = {i["description"].strip().lower(): i for i in after}
+    out = []
+    for k, i in a.items():
+        if k not in b:
+            out.append("added %s %s %s" % (i["description"], format(num(i["quantity"]).normalize(), "f"), i["unit"]))
+        elif num(b[k]["quantity"]) != num(i["quantity"]) or b[k]["unit"] != i["unit"]:
+            out.append("%s %s %s to %s %s" % (i["description"], format(num(b[k]["quantity"]).normalize(), "f"), b[k]["unit"], format(num(i["quantity"]).normalize(), "f"), i["unit"]))
+    out += ["removed %s" % i["description"] for k, i in b.items() if k not in a]
+    return out
 
 
 def _check_site(ctx: Ctx, site_id: str) -> dict:
@@ -82,6 +113,10 @@ def save_draft(ctx: Ctx, data: dict, indent_id: str | None = None) -> dict:
     conn = ctx.conn
     its = _items_in(data.get("items"), strict=False)
     req_date = clean(data.get("required_date")) or None
+    if req_date:
+        d = parse_date(req_date, "Required date")
+        if d > today() + dt.timedelta(days=730):
+            raise RuleError("The required date is more than two years away. Check the year.")
     priority = data.get("priority") if data.get("priority") in ("low", "normal", "urgent") else "normal"
     if indent_id:
         ind = load(ctx, indent_id)
@@ -89,12 +124,19 @@ def save_draft(ctx: Ctx, data: dict, indent_id: str | None = None) -> dict:
             raise Forbidden("Only the person who raised an indent can edit it")
         if ind["status"] not in EDITABLE:
             raise RuleError("This indent can no longer be edited (it is %s)" % ind["status"].replace("_", " "))
+        from .pos import check_version
+        check_version(ind, data, "indent")
+        before = items(conn, indent_id)
         if data.get("site_id") and data["site_id"] != ind["site_id"]:
             _check_site(ctx, data["site_id"])
             conn.execute("UPDATE indents SET site_id=? WHERE id=?", (data["site_id"], indent_id))
         conn.execute("UPDATE indents SET required_date=?, purpose=?, priority=?, updated_at=? WHERE id=?",
                      (req_date, clean(data.get("purpose")) or None, priority, now(), indent_id))
-        log(conn, "indent", indent_id, ctx.id, "Draft saved")
+        if ind["status"] != "draft":
+            ch = _changes(before, its)
+            log(conn, "indent", indent_id, ctx.id, "Revised", ("Changes: " + "; ".join(ch)) if ch else "No change to the items")
+        else:
+            log(conn, "indent", indent_id, ctx.id, "Draft saved")
     else:
         site_id = req(data.get("site_id"), "Site")
         _check_site(ctx, site_id)
@@ -115,7 +157,19 @@ def delete_draft(ctx: Ctx, indent_id: str) -> None:
     ctx.conn.execute("DELETE FROM indents WHERE id=?", (indent_id,))
 
 
-def submit(ctx: Ctx, indent_id: str) -> dict:
+def _same_day_twin(conn, ind: dict, its: list[dict]) -> str | None:
+    key = sorted((i["description"].strip().lower(), float(i["quantity"]), i["unit"]) for i in its)
+    for o in db.rows(conn, "SELECT id, number, submitted_at FROM indents WHERE created_by=? AND site_id=? AND id<>? AND number IS NOT NULL AND status NOT IN ('rejected','draft')",
+                     (ind["created_by"], ind["site_id"], ind["id"])):
+        if not o["submitted_at"] or str(o["submitted_at"])[:10] < (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=20)).strftime("%Y-%m-%d"):
+            continue
+        other = sorted((x["description"].strip().lower(), float(x["quantity"]), x["unit"]) for x in items(conn, o["id"]))
+        if other == key:
+            return o["number"]
+    return None
+
+
+def submit(ctx: Ctx, indent_id: str, allow_duplicate: bool = False) -> dict:
     conn = ctx.conn
     ind = load(ctx, indent_id)
     if ind["created_by"] != ctx.id:
@@ -128,14 +182,22 @@ def submit(ctx: Ctx, indent_id: str) -> dict:
     due = parse_date(ind["required_date"], "Required date")
     if due < today():
         raise RuleError("The required date cannot be in the past")
+    if not allow_duplicate:
+        twin = _same_day_twin(conn, ind, its)
+        if twin:
+            raise RuleError("DUPLICATE: indent %s, raised today for the same site, has the same items. Submit anyway only if this is a separate requirement." % twin)
     approver = approvals.indent_approver(ctx.id, ctx.members)
     number = ind["number"] or next_number(conn, ctx.company_id, "IND", ind["site_id"])
     resub = ind["status"] != "draft"
     conn.execute("UPDATE indents SET status='pending_approval', number=?, waiting_on=?, submitted_at=?, escalated_by='[]', "
-                 "last_remarks=NULL, updated_at=? WHERE id=?", (number, approver.id, now(), now(), indent_id))
-    log(conn, "indent", indent_id, ctx.id, "Resubmitted for approval" if resub else "Submitted for approval",
-        "Waiting on %s" % approver.name)
-    notify(conn, [approver.id], "Indent %s is waiting for your decision" % number, "#/indents/" + indent_id)
+                 "last_remarks=?, updated_at=? WHERE id=?", (number, approver.id, now(), ind["last_remarks"] if resub else None, now(), indent_id))
+    note = "Waiting on %s" % approver.name
+    if resub:
+        rev = db.row(conn, "SELECT remarks FROM timeline WHERE entity_type='indent' AND entity_id=? AND action='Revised' ORDER BY id DESC LIMIT 1", (indent_id,))
+        note += ". Earlier reason: %s. %s" % (ind["last_remarks"] or "none", (rev or {}).get("remarks") or "No change to the items")
+    log(conn, "indent", indent_id, ctx.id, "Resubmitted after revision" if resub else "Submitted for approval", note)
+    site = db.row(conn, "SELECT name FROM sites WHERE id=?", (ind["site_id"],))["name"]
+    notify(conn, [approver.id], "Indent %s%s for %s is waiting for your decision" % (number, " (revised)" if resub else "", site), "#/indents/" + indent_id)
     emit(ctx, "indent.submitted", "indent", indent_id, ctx.id, ctx.company_id, number=number, approver=approver.id)
     return load(ctx, indent_id)
 
@@ -152,18 +214,19 @@ def _decide_prelude(ctx: Ctx, indent_id: str, remarks: str, what: str) -> dict:
 
 def _tell_outcome(ctx: Ctx, ind: dict, verb: str, remarks: str) -> None:
     people = [ind["created_by"]] + json_list(ind["escalated_by"])
-    notify(ctx.conn, people, "Indent %s was %s by %s" % (ind["number"], verb, ctx.me.name), "#/indents/" + ind["id"], skip=ctx.id)
+    notify(ctx.conn, people, "Indent %s was %s by %s: %s" % (ind["number"], verb, ctx.me.name, clean(remarks)), "#/indents/" + ind["id"], skip=ctx.id)
 
 
 def approve(ctx: Ctx, indent_id: str, remarks: str) -> dict:
     ind = _decide_prelude(ctx, indent_id, remarks, "approve")
     conn = ctx.conn
-    conn.execute("UPDATE indents SET status='approved', waiting_on=NULL, decided_at=?, last_remarks=?, updated_at=? WHERE id=?",
-                 (now(), clean(remarks), now(), indent_id))
+    # an approved indent that procurement had escalated keeps its buyer and goes straight back to them
+    conn.execute("UPDATE indents SET status=?, waiting_on=NULL, decided_at=?, last_remarks=?, updated_at=? WHERE id=?",
+                 ("in_procurement" if ind["assigned_to"] else "approved", now(), clean(remarks), now(), indent_id))
     add_involved(conn, "indents", indent_id, ctx.id)
     log(conn, "indent", indent_id, ctx.id, "Approved", clean(remarks))
     _tell_outcome(ctx, ind, "approved", remarks)
-    buyers = [m.id for m in ctx.members.values() if m.can(model.PO_CREATE)]
+    buyers = [ind["assigned_to"]] if ind["assigned_to"] else [m.id for m in ctx.members.values() if m.can(model.PO_CLOSE)]
     notify(conn, buyers, "Indent %s is approved and ready for procurement" % ind["number"], "#/indents/" + indent_id, skip=ctx.id)
     emit(ctx, "indent.approved", "indent", indent_id, ctx.id, ctx.company_id, number=ind["number"])
     return load(ctx, indent_id)
@@ -216,8 +279,10 @@ def _escalate_approved(ctx: Ctx, ind: dict, remarks: str) -> dict:
     esc = json_list(ind["escalated_by"]) + [ctx.id]
     ctx.conn.execute("UPDATE indents SET status='pending_approval', waiting_on=?, escalated_by=?, last_remarks=?, updated_at=? WHERE id=?",
                      (target.id, json.dumps(esc), clean(remarks), now(), ind["id"]))
-    log(ctx.conn, "indent", ind["id"], ctx.id, "Escalated to %s" % target.name, clean(remarks))
-    notify(ctx.conn, [target.id], "Indent %s was escalated to you by %s" % (ind["number"], ctx.me.name), "#/indents/" + ind["id"])
+    if not ind["assigned_to"]:
+        ctx.conn.execute("UPDATE indents SET assigned_to=? WHERE id=?", (ctx.id, ind["id"]))
+    log(ctx.conn, "indent", ind["id"], ctx.id, "Sent back to %s for a fresh decision" % target.name, clean(remarks))
+    notify(ctx.conn, [target.id], "Indent %s was escalated to you by %s for a fresh decision: %s" % (ind["number"], ctx.me.name, clean(remarks)), "#/indents/" + ind["id"])
     return load(ctx, ind["id"])
 
 
@@ -233,15 +298,27 @@ def take_over(ctx: Ctx, indent_id: str, remarks: str) -> dict:
     if not clean(remarks):
         raise RuleError("Say why you are taking this over")
     prev = ctx.members[ind["waiting_on"]].name
-    ctx.conn.execute("UPDATE indents SET waiting_on=?, updated_at=? WHERE id=?", (ctx.id, now(), indent_id))
+    tell = json_list(ind["escalated_by"]) + ([ind["waiting_on"]] if ind["waiting_on"] not in json_list(ind["escalated_by"]) else [])
+    ctx.conn.execute("UPDATE indents SET waiting_on=?, escalated_by=?, updated_at=? WHERE id=?", (ctx.id, json.dumps(tell), now(), indent_id))
     log(ctx.conn, "indent", indent_id, ctx.id, "Taken over from %s" % prev, clean(remarks))
-    notify(ctx.conn, [ind["waiting_on"]], "%s took over indent %s" % (ctx.me.name, ind["number"]), "#/indents/" + indent_id)
+    notify(ctx.conn, [ind["waiting_on"], ind["created_by"]], "%s took over indent %s from %s: %s" % (ctx.me.name, ind["number"], prev, clean(remarks)), "#/indents/" + indent_id, skip=ctx.id)
     return load(ctx, indent_id)
 
 
+def check_buyer(ctx: Ctx, ind: dict) -> None:
+    """A buyer works on the indents assigned to them; the procurement manager on any."""
+    if ctx.me.can(model.PO_CLOSE):
+        return
+    if ind["assigned_to"] != ctx.id:
+        who = ctx.members.get(ind["assigned_to"])
+        raise Forbidden("Indent %s is %s. Ask the procurement manager to assign it to you." % (
+            ind["number"], ("assigned to %s" % who.name) if who else "not assigned to anyone yet"))
+
+
 def assign(ctx: Ctx, indent_id: str, buyer_id: str | None) -> dict:
-    """The procurement manager hands an approved indent to a buyer, or any buyer takes it."""
-    need(ctx, model.PO_CREATE, "handle procurement")
+    """The procurement manager hands an approved indent to a buyer (or takes it). The previous buyer is told
+    and their unsent draft orders on it pass to the new buyer."""
+    need(ctx, model.PO_CLOSE, "assign indents (the procurement manager does this)")
     ind = load(ctx, indent_id)
     if ind["status"] not in LIVE_INDENT:
         raise RuleError("Only an approved indent can be assigned")
@@ -249,11 +326,19 @@ def assign(ctx: Ctx, indent_id: str, buyer_id: str | None) -> dict:
     buyer = ctx.members.get(buyer_id)
     if not buyer or not buyer.can(model.PO_CREATE) or not buyer.active:
         raise RuleError("That person cannot handle procurement")
-    if buyer_id != ctx.id and not ctx.me.can(model.PO_CLOSE):
-        raise Forbidden("Only the procurement manager can assign an indent to someone else")
+    old = ind["assigned_to"]
+    if old == buyer_id:
+        raise RuleError("Indent %s is already with %s" % (ind["number"], buyer.name))
     ctx.conn.execute("UPDATE indents SET assigned_to=?, status='in_procurement', updated_at=? WHERE id=?", (buyer_id, now(), indent_id))
-    log(ctx.conn, "indent", indent_id, ctx.id, "Assigned to %s" % buyer.name)
-    notify(ctx.conn, [buyer_id], "Indent %s was assigned to you" % ind["number"], "#/indents/" + indent_id, skip=ctx.id)
+    log(ctx.conn, "indent", indent_id, ctx.id, "Assigned to %s" % buyer.name, ("Previously with %s" % ctx.members[old].name) if old in ctx.members else None)
+    notify(ctx.conn, [buyer_id], "Indent %s was assigned to you by %s" % (ind["number"], ctx.me.name), "#/indents/" + indent_id, skip=ctx.id)
+    if old and old != buyer_id:
+        drafts = db.rows(ctx.conn, "SELECT id FROM pos WHERE indent_id=? AND created_by=? AND status='draft'", (indent_id, old))
+        for d in drafts:
+            ctx.conn.execute("UPDATE pos SET created_by=?, updated_at=? WHERE id=?", (buyer_id, now(), d["id"]))
+            log(ctx.conn, "po", d["id"], ctx.id, "Handed over to %s" % buyer.name, "The indent was reassigned")
+        notify(ctx.conn, [old], "Indent %s was reassigned to %s%s" % (ind["number"], buyer.name, "; your %d draft order(s) on it passed to them" % len(drafts) if drafts else ""),
+               "#/indents/" + indent_id, skip=ctx.id)
     return load(ctx, indent_id)
 
 
@@ -271,6 +356,10 @@ def dispatch(ctx: Ctx, indent_id: str, lines: list[dict], remarks: str, source: 
     ind = load(ctx, indent_id)
     if ind["status"] not in LIVE_INDENT:
         raise RuleError("Only an approved indent can be dispatched against")
+    check_buyer(ctx, ind)
+    site = db.row(conn, "SELECT name, active FROM sites WHERE id=?", (ind["site_id"],))
+    if not site["active"]:
+        raise RuleError("%s is not active: nothing can be sent to it" % site["name"])
     if not clean(source):
         raise RuleError("Say where the material comes from (own stock, another site or a vendor)")
     if not clean(expected_date):
@@ -283,7 +372,7 @@ def dispatch(ctx: Ctx, indent_id: str, lines: list[dict], remarks: str, source: 
         raise RuleError("Notes are required (what was sent)")
     moved = 0
     for ln in lines or []:
-        q = num(ln.get("quantity"))
+        q = qty3(ln.get("quantity"))
         if q == 0:
             continue
         item = db.row(conn, "SELECT * FROM indent_items WHERE id=? AND indent_id=?", (ln.get("item_id"), indent_id))
@@ -302,6 +391,8 @@ def dispatch(ctx: Ctx, indent_id: str, lines: list[dict], remarks: str, source: 
     log(conn, "indent", indent_id, ctx.id, "Dispatched to site without a PO", "From %s, expected %s. %s" % (clean(source), clean(expected_date)[:10], clean(remarks)))
     keepers = [m.id for m in ctx.members.values() if m.can(model.RECEIPT_RECORD) and ind["site_id"] in m.site_ids]
     notify(conn, keepers + [ind["created_by"]], "Material for indent %s is on its way to site" % ind["number"], "#/indents/" + indent_id, skip=ctx.id)
+    managers = [m.id for m in ctx.members.values() if m.can(model.PO_CLOSE)]
+    notify(conn, managers, "%s sent material without a PO on indent %s (from %s)" % (ctx.me.name, ind["number"], clean(source)), "#/indents/" + indent_id, skip=ctx.id)
     emit(ctx, "indent.dispatched", "indent", indent_id, ctx.id, ctx.company_id)
     return load(ctx, indent_id)
 

@@ -53,19 +53,28 @@ def P(text, style="body"):
 def fdate(s) -> str:
     if not s:
         return ""
-    try:
-        d = dt.datetime.fromisoformat(str(s).replace(" ", "T"))
-    except ValueError:
+    d = _when(s)
+    if d is None:
         return str(s)
     return "%d %s %d" % (d.day, d.strftime("%b"), d.year)
+
+
+def _when(s):
+    """A date stays as it is; a stored time (UTC) is shown in India time."""
+    txt = str(s)
+    if len(txt) > 10:
+        return core.to_ist(txt)
+    try:
+        return dt.datetime.fromisoformat(txt)
+    except ValueError:
+        return None
 
 
 def fdatetime(s) -> str:
     if not s:
         return ""
-    try:
-        d = dt.datetime.fromisoformat(str(s).replace(" ", "T"))
-    except ValueError:
+    d = _when(s)
+    if d is None:
         return str(s)
     return "%s, %s" % (fdate(s), d.strftime("%I:%M %p").lstrip("0"))
 
@@ -123,6 +132,7 @@ def rupees_in_words(amount) -> str:
 
 # ---------------------------------------------------------------- building blocks
 def _header(co: dict, office: dict | None = None) -> Table:
+    """Company name, address, ids and phone; with an office, that office's address and phone as well."""
     logo = Image(str(LOGO), width=16 * mm, height=16 * mm, kind="proportional") if LOGO.exists() else ""
     lines = [Paragraph(esc(co.get("name") or co.get("legal_name") or ""), S["co"])]
     if co.get("legal_name") and co.get("legal_name") != co.get("name"):
@@ -132,6 +142,9 @@ def _header(co: dict, office: dict | None = None) -> Table:
     ids = " · ".join(x for x in ("GSTIN " + co["gstin"] if co.get("gstin") else "", "PAN " + co["pan"] if co.get("pan") else "", "Ph " + co["phone"] if co.get("phone") else "") if x)
     if ids:
         lines.append(P(ids, "small"))
+    if office and (office.get("office_address") or office.get("office_phone")):
+        where = ", ".join(x for x in (office.get("office_address"), office.get("office_city")) if x)
+        lines.append(P("%s office: %s" % (office.get("office_name") or "", " · ".join(x for x in (where, "Ph " + office["office_phone"] if office.get("office_phone") else "") if x)), "small"))
     t = Table([[logo, lines]], colWidths=[20 * mm, W - 20 * mm])
     t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
                            ("LINEBELOW", (0, 0), (-1, 0), 1.6, BRAND)]))
@@ -262,7 +275,9 @@ def po_pdf(ctx: Ctx, po_id: str) -> tuple[bytes, str]:
     if p["status"] == "draft":
         raise RuleError("A draft has no printed form yet")
     co, s, v = p["company"], p["site_detail"], p["vendor_detail"] or {}
-    story = [_header(co), P("PURCHASE ORDER", "title"),
+    if p["total"] is None:
+        return _po_delivery_copy(ctx, p, co, s)
+    story = [_header(co, s), P("PURCHASE ORDER", "title"),
              _pair(_box("Order", [("PO no.", p["number"]), ("Date", fdate(p["issued_at"] or p["created_at"])), ("Indent", p["indent_number"]), ("Delivery by", fdate(p["delivery_date"]))], W / 2 - 2 * mm),
                    _box("Deliver to", [("Site", s["name"]), ("Location", s["location"]), ("Office", s["office_name"])], W / 2 - 2 * mm)),
              Spacer(1, 3 * mm),
@@ -285,6 +300,18 @@ def po_pdf(ctx: Ctx, po_id: str) -> tuple[bytes, str]:
                                                     ("Approved by", signer(ctx, "po", po_id, "Approved")),
                                                     ("Issued by (Authorised signatory)", signer(ctx, "po", po_id, "Issued"))]))]
     return _build("PO " + p["number"], story, "%s  |  %s" % (p["number"], _stamp())), p["number"]
+
+
+def _po_delivery_copy(ctx: Ctx, p: dict, co: dict, s: dict) -> tuple[bytes, str]:
+    """For people who may not see rates: what is coming and where, with no money on it at all."""
+    story = [_header(co, s), P("PURCHASE ORDER: DELIVERY COPY", "title"),
+             _pair(_box("Order", [("PO no.", p["number"]), ("Date", fdate(p["issued_at"] or p["created_at"])), ("Indent", p["indent_number"]), ("Delivery by", fdate(p["delivery_date"]))], W / 2 - 2 * mm),
+                   _box("Deliver to", [("Site", s["name"]), ("Location", s["location"]), ("Office", s["office_name"])], W / 2 - 2 * mm)),
+             Spacer(1, 3 * mm), _box("Vendor", [("Name", p["vendor"])], W), Spacer(1, 5 * mm)]
+    rows = [[str(i), x["description"], x["unit"], num(Decimal(str(x["quantity"]))), num(Decimal(str(x["received"] or 0)))] for i, x in enumerate(p["items"], 1)]
+    story.append(_table([("Sr", False), ("Description", False), ("Unit", False), ("Ordered", True), ("Received", True)], rows, [9 * mm, W - 83 * mm, 18 * mm, 28 * mm, 28 * mm]))
+    story += [Spacer(1, 3 * mm), P("This copy is for receiving the material at site. Prices are on the vendor's copy only.", "small")]
+    return _build("PO " + p["number"], story, "%s  |  delivery copy  |  %s" % (p["number"], _stamp())), p["number"]
 
 
 # ---------------------------------------------------------------- Indent
