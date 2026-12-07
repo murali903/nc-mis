@@ -14,7 +14,7 @@ this is built beside it.
 | 4 | Every person reports to another person. Approvals and escalations go up that line | Murali |
 | 5 | Visibility follows the hierarchy and site assignment; a PM sees only their sites | Murali |
 | 6 | Multi-company from the start: every record carries its company | Murali |
-| 7 | Document numbers: `NC-IND-GCB-2627-0042` (see below) | Claude, as asked |
+| 7 | Document numbers: `NC-IND-GCB-2627-0042` (see below) | Navya team, as asked |
 | 8 | One indent can have several POs, built into v2 from the start | follows from earlier request |
 
 ## Shape
