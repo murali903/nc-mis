@@ -72,6 +72,55 @@ def _site_label(conn, sid):
     return s
 
 
+def _memo(ctx: Ctx, key: str, load) -> dict:
+    """One query per request for a whole lookup table, instead of one per row of a list."""
+    m = getattr(ctx, "_m_" + key, None)
+    if m is None:
+        m = load()
+        setattr(ctx, "_m_" + key, m)
+    return m
+
+
+def _site(ctx: Ctx, sid) -> dict:
+    m = _memo(ctx, "sites", lambda: {r["id"]: r for r in db.rows(ctx.conn, "SELECT id, code, name FROM sites")})
+    if sid not in m:
+        m[sid] = _site_label(ctx.conn, sid) or {"code": None, "name": None}
+    return m[sid]
+
+
+def _label(ctx: Ctx, table: str, col: str, rid):
+    """Indent number, PO number or vendor name by id, from one query per request."""
+    if not rid:
+        return None
+    m = _memo(ctx, table, lambda: {r["id"]: r[col] for r in db.rows(ctx.conn, "SELECT id, %s FROM %s WHERE company_id=?" % (col, table), (ctx.company_id,))})
+    if rid not in m:
+        r = db.row(ctx.conn, "SELECT %s FROM %s WHERE id=?" % (col, table), (rid,))
+        m[rid] = r[col] if r else None
+    return m[rid]
+
+
+def _items(ctx: Ctx, indent_id) -> list[dict]:
+    """Indent lines; a list page loads every indent's lines in one query first (see _load_items)."""
+    m = getattr(ctx, "_m_items", None)
+    if m is not None and indent_id in m:
+        return m[indent_id]
+    return ind_svc.items(ctx.conn, indent_id)
+
+
+def _load_items(ctx: Ctx):
+    m = {}
+    for x in db.rows(ctx.conn, "SELECT ii.* FROM indent_items ii JOIN indents i ON i.id=ii.indent_id WHERE i.company_id=? ORDER BY ii.indent_id, ii.line_no", (ctx.company_id,)):
+        m.setdefault(x["indent_id"], []).append(x)
+    ctx._m_items = m
+
+
+def _flagged(ctx: Ctx, gid) -> int:
+    m = _memo(ctx, "flagged", lambda: {r["grn_id"]: r["n"] for r in db.rows(ctx.conn, "SELECT gi.grn_id, COUNT(*) AS n FROM grn_items gi JOIN grns g ON g.id=gi.grn_id WHERE g.company_id=? AND gi.condition<>'good' GROUP BY gi.grn_id", (ctx.company_id,))})
+    if gid not in m:
+        m[gid] = ctx.conn.execute("SELECT COUNT(*) FROM grn_items WHERE grn_id=? AND condition<>'good'", (gid,)).fetchone()[0]
+    return m[gid]
+
+
 def timeline(ctx: Ctx, etype: str, eid: str) -> list[dict]:
     out = db.rows(ctx.conn, "SELECT at, actor_id, action, remarks FROM timeline WHERE entity_type=? AND entity_id=? ORDER BY id", (etype, eid))
     for t in out:
@@ -107,7 +156,7 @@ def indent_stage(ctx: Ctx, i: dict, sent: bool) -> str | None:
     """The finer status the process documents draw: escalated to the MD, and the stage of the indent's purchase order."""
     if i["status"] == "pending_approval" and i["escalated_by"] and i["escalated_by"] != "[]":
         return "escalated"
-    if i["status"] == "completed" and any(num(x["closed_short"]) > 0 for x in ind_svc.items(ctx.conn, i["id"])):
+    if i["status"] == "completed" and any(num(x["closed_short"]) > 0 for x in _items(ctx, i["id"])):
         return "closed_short"
     if i["status"] in ("approved", "in_procurement"):
         sts = _po_states(ctx).get(i["id"], [])
@@ -122,10 +171,10 @@ def indent_stage(ctx: Ctx, i: dict, sent: bool) -> str | None:
 
 
 def indent_row(ctx: Ctx, i: dict) -> dict:
-    its = ind_svc.items(ctx.conn, i["id"])
+    its = _items(ctx, i["id"])
     # progress is the average of each line's share done, so 10 bags of cement do not outweigh 2 tonnes of steel
     shares = [min((num(x["received"]) + num(x["closed_short"])) / num(x["quantity"]), Decimal(1)) for x in its if num(x["quantity"]) > 0]
-    s = _site_label(ctx.conn, i["site_id"])
+    s = _site(ctx, i["site_id"])
     sent = any(num(x["dispatched"]) > 0 for x in its)
     return {"id": i["id"], "number": i["number"], "status": i["status"], "stage": indent_stage(ctx, i, sent), "priority": i["priority"], "site_id": i["site_id"],
             "dispatch_source": i.get("dispatch_source"), "dispatch_expected": i.get("dispatch_expected"),
@@ -140,6 +189,7 @@ def indent_row(ctx: Ctx, i: dict) -> dict:
 def list_indents(ctx: Ctx) -> list[dict]:
     below = everyone_below(ctx.id, ctx.members)
     rows = db.rows(ctx.conn, "SELECT * FROM indents WHERE company_id=? ORDER BY COALESCE(submitted_at, created_at) DESC", (ctx.company_id,))
+    _load_items(ctx)
     return [indent_row(ctx, i) for i in rows if can_see_indent(ctx, i, below)]
 
 
@@ -203,12 +253,12 @@ def indent_detail(ctx: Ctx, indent_id: str) -> dict:
 
 # --------------------------------------------------------------------------- purchase orders
 def po_row(ctx: Ctx, p: dict) -> dict:
-    s = _site_label(ctx.conn, p["site_id"])
-    v = db.row(ctx.conn, "SELECT name FROM vendors WHERE id=?", (p["vendor_id"],)) if p["vendor_id"] else None
-    ind = db.row(ctx.conn, "SELECT number FROM indents WHERE id=?", (p["indent_id"],)) if p["indent_id"] else None
+    s = _site(ctx, p["site_id"])
+    v = _label(ctx, "vendors", "name", p["vendor_id"])
+    ind = _label(ctx, "indents", "number", p["indent_id"])
     show = rates_visible(ctx)
-    return {"id": p["id"], "number": p["number"], "status": p["status"], "indent_id": p["indent_id"], "indent_number": ind["number"] if ind else None,
-            "site": s["name"], "site_code": s["code"], "vendor": v["name"] if v else None, "vendor_id": p["vendor_id"],
+    return {"id": p["id"], "number": p["number"], "status": p["status"], "indent_id": p["indent_id"], "indent_number": ind,
+            "site": s["name"], "site_code": s["code"], "vendor": v, "vendor_id": p["vendor_id"],
             "total": p["total"] if show else None, "delivery_date": p["delivery_date"], "created_by": p["created_by"],
             "creator": name(ctx, p["created_by"]), "waiting_on": p["waiting_on"], "waiting_on_name": name(ctx, p["waiting_on"]),
             "created_at": p["created_at"], "issued_at": p["issued_at"], "updated_at": p["updated_at"],
@@ -300,12 +350,12 @@ def po_detail(ctx: Ctx, po_id: str) -> dict:
 
 # --------------------------------------------------------------------------- receipts
 def grn_row(ctx: Ctx, g: dict) -> dict:
-    s = _site_label(ctx.conn, g["site_id"])
-    po = db.row(ctx.conn, "SELECT number FROM pos WHERE id=?", (g["po_id"],)) if g["po_id"] else None
-    ind = db.row(ctx.conn, "SELECT number FROM indents WHERE id=?", (g["indent_id"],)) if g["indent_id"] else None
-    flagged = ctx.conn.execute("SELECT COUNT(*) FROM grn_items WHERE grn_id=? AND condition<>'good'", (g["id"],)).fetchone()[0]
-    return {"id": g["id"], "number": g["number"], "site": s["name"], "site_code": s["code"], "po_id": g["po_id"], "po_number": po["number"] if po else None,
-            "indent_id": g["indent_id"], "indent_number": ind["number"] if ind else None, "received_by": name(ctx, g["received_by"]),
+    s = _site(ctx, g["site_id"])
+    po = _label(ctx, "pos", "number", g["po_id"])
+    ind = _label(ctx, "indents", "number", g["indent_id"])
+    flagged = _flagged(ctx, g["id"])
+    return {"id": g["id"], "number": g["number"], "site": s["name"], "site_code": s["code"], "po_id": g["po_id"], "po_number": po,
+            "indent_id": g["indent_id"], "indent_number": ind, "received_by": name(ctx, g["received_by"]),
             "received_at": g["received_at"], "flagged": flagged > 0, "challan_no": g["challan_no"],
             "reversed_at": g.get("reversed_at"), "reversed_by": name(ctx, g.get("reversed_by")), "reverse_reason": g.get("reverse_reason")}
 
@@ -360,7 +410,7 @@ def receivable(ctx: Ctx) -> list[dict]:
 
 # --------------------------------------------------------------------------- local purchases
 def lp_row(ctx: Ctx, lp: dict) -> dict:
-    s = _site_label(ctx.conn, lp["site_id"])
+    s = _site(ctx, lp["site_id"])
     return {"id": lp["id"], "number": lp["number"], "site": s["name"], "site_code": s["code"], "vendor_name": lp["vendor_name"], "bill_no": lp["bill_no"],
             "bill_date": lp["bill_date"], "total": lp["total"], "status": lp["status"], "recorded_by": name(ctx, lp["recorded_by"]),
             "waiting_on": lp["waiting_on"], "waiting_on_name": name(ctx, lp["waiting_on"]), "created_at": lp["created_at"]}
@@ -504,7 +554,7 @@ def reports(ctx: Ctx) -> dict:
     for i in inds:
         if i["status"] == "draft":
             continue
-        for x in ind_svc.items(conn, i["id"]):
+        for x in _items(ctx, i["id"]):
             k = (i["site_id"], x["description"].strip().lower(), x["unit"])
             c = cons.setdefault(k, {"site_id": i["site_id"], "site": i["site"], "description": x["description"].strip(), "unit": x["unit"], "asked": 0, "received": 0, "indents": 0})
             c["asked"] += num(x["quantity"]); c["received"] += num(x["received"]) + num(x["dispatched"]); c["indents"] += 1
