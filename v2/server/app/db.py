@@ -242,7 +242,7 @@ def _pool():
             c.autocommit = True
             c.row_factory = _row_factory
             c.execute('SET search_path TO "%s"' % PG_SCHEMA)
-        _POOL = ConnectionPool(DATABASE_URL, min_size=int(os.environ.get("MIS_PG_MIN", "1" if SERVERLESS else "6")), max_size=int(os.environ.get("MIS_PG_POOL", "3" if SERVERLESS else "12")), max_idle=3600, kwargs={"connect_timeout": 15}, configure=configure, open=True)
+        _POOL = ConnectionPool(DATABASE_URL, min_size=int(os.environ.get("MIS_PG_MIN", "1" if SERVERLESS else "6")), max_size=int(os.environ.get("MIS_PG_POOL", "1" if SERVERLESS else "12")), max_idle=(20 if SERVERLESS else 3600), kwargs={"connect_timeout": 15}, configure=configure, open=True)
         try:
             _POOL.wait(timeout=20)
         except Exception:
