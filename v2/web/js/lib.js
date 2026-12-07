@@ -114,22 +114,24 @@ export async function api(method, path, body, key) {
 // Pages open instantly: a GET answers from what this browser saw last time, then asks the server in the
 // background and, if the answer changed, tells the page to redraw. Any change made here clears the memory.
 const memo = new Map();
+const inflight = new Map();
 const KEY = 'mis_cache';
 try { const saved = JSON.parse(sessionStorage.getItem(KEY) || '[]'); saved.forEach(([k, v]) => memo.set(k, v)); } catch (e) { /* none */ }
 let saveTimer = null;
 const persist = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => { try { sessionStorage.setItem(KEY, JSON.stringify([...memo].slice(-60))); } catch (e) { /* full */ } }, 300); };
-export function forgetCache() { memo.clear(); try { sessionStorage.removeItem(KEY); } catch (e) { /* ignore */ } }
+export function forgetCache() { memo.clear(); inflight.clear(); try { sessionStorage.removeItem(KEY); } catch (e) { /* ignore */ } }
 const NO_CACHE = /^\/(me$|notifications|search|pdf)/;
 export async function GET(p) {
   if (NO_CACHE.test(p)) return api('GET', p);
   const k = (token || '') + ' ' + p;
   const hit = memo.get(k);
-  const fetchFresh = async () => { const d = await api('GET', p); const was = memo.get(k); memo.set(k, { at: Date.now(), d }); persist(); return { d, changed: !was || JSON.stringify(was.d) !== JSON.stringify(d) }; };
+  const fetchFresh = () => { if (inflight.has(k)) return inflight.get(k); const pr = fetchOnce().finally(() => inflight.delete(k)); inflight.set(k, pr); return pr; };
+  const fetchOnce = async () => { const d = await api('GET', p); const was = memo.get(k); memo.set(k, { at: Date.now(), d }); persist(); return { d, changed: !was || JSON.stringify(was.d) !== JSON.stringify(d) }; };
   if (hit) {
     if (Date.now() - hit.at > 4000) fetchFresh().then((r) => { if (r.changed) window.dispatchEvent(new CustomEvent('mis-data')); }).catch(() => {});
     return hit.d;
   }
-  return (await fetchFresh()).d;
+  return (await fetchFresh()).d;   // the same page asked for twice at once shares one request
 }
 // Every change carries a one-time key. If the connection drops or times out, it is sent once more with the same
 // key, and the server returns the first answer instead of saving the change twice.

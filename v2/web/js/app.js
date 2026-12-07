@@ -147,7 +147,7 @@ export async function refreshBadges() {
     const me = await GET('/me'); S.me.unread = me.unread;
     const dot = $('#bell-dot'); if (dot) { dot.textContent = me.unread; dot.style.display = me.unread ? '' : 'none'; }
     if (canAny('indent.approve', 'po.approve')) {
-      const d = await api('GET', '/dashboard'); badge.approvals = d.waiting.indents.length + d.waiting.pos.length + d.waiting.local.length;
+      const d = await GET('/dashboard'); badge.approvals = d.waiting.indents.length + d.waiting.pos.length + d.waiting.local.length;
       document.querySelectorAll('[data-badge=approvals]').forEach((b) => { b.textContent = badge.approvals; b.style.display = badge.approvals ? '' : 'none'; });
     }
     document.title = (badge.approvals ? '(' + badge.approvals + ') ' : '') + 'Navya Procure | Navya Constructions';
@@ -189,13 +189,13 @@ async function render(quiet) {
 }
 
 async function signedIn(user) {
-  S.me = user; await loadLookups(); GET('/catalogue').then(setCatalogue).catch(() => {});
+  S.me = user; GET('/dashboard').catch(() => {}); await loadLookups(); GET('/catalogue').then(setCatalogue).catch(() => {});
   buildShell(); location.hash = user.must_change_password ? '#/account' : '#/'; render(); warm();
 }
 
 async function start() {
   if (session.token && !S.me) {
-    try { S.me = await GET('/me'); await loadLookups(); GET('/catalogue').then(setCatalogue).catch(() => {}); } catch (e) { session.set(null); }
+    try { GET('/dashboard').catch(() => {}); const lk = loadLookups(); S.me = await GET('/me'); await lk; GET('/catalogue').then(setCatalogue).catch(() => {}); } catch (e) { session.set(null); }
   }
   if (!S.me) {
     shell = null;
@@ -220,7 +220,7 @@ window.addEventListener('mis-data', () => {
   }, 150);
 });
 // warm the pages people open most, so the first visit is as quick as the second
-function warm() { ['/indents', '/pos', '/receipts', '/local', '/approvals', '/vendors'].forEach((p, i) => setTimeout(() => GET(p).catch(() => {}), 400 + i * 250)); }
+function warm() { ['/indents', '/pos', '/receipts', '/local', '/approvals', '/vendors'].forEach((p, i) => setTimeout(() => GET(p).catch(() => {}), 1500 + i * 300)); }
 window.addEventListener('hashchange', () => { if (S.me && shell) render(); else start(); });
 setInterval(() => { if (S.me && !document.hidden) refreshBadges(); }, 45000);
 start();

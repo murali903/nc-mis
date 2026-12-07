@@ -246,7 +246,7 @@ def _pool():
             c.autocommit = True
             c.row_factory = _row_factory
             c.execute('SET search_path TO "%s"' % PG_SCHEMA)
-        _POOL = ConnectionPool(DATABASE_URL, min_size=int(os.environ.get("MIS_PG_MIN", "0" if SERVERLESS else "6")), max_size=int(os.environ.get("MIS_PG_POOL", "3" if SERVERLESS else "12")), max_idle=(20 if SERVERLESS else 3600), kwargs={"connect_timeout": 15, "prepare_threshold": None, "options": "-c search_path=%s" % PG_SCHEMA}, configure=configure, open=True)
+        _POOL = ConnectionPool(DATABASE_URL, min_size=int(os.environ.get("MIS_PG_MIN", "1" if SERVERLESS else "6")), max_size=int(os.environ.get("MIS_PG_POOL", "10" if SERVERLESS else "12")), max_idle=(300 if SERVERLESS else 3600), kwargs={"connect_timeout": 15, "prepare_threshold": None, "options": "-c search_path=%s" % PG_SCHEMA}, configure=configure, open=True)
         try:
             _POOL.wait(timeout=20)
         except Exception:
@@ -305,6 +305,8 @@ def _migrate(conn) -> None:
     elif "item_id" not in {r[1] for r in conn.execute("PRAGMA table_info(documents)").fetchall()}:
         conn.execute("ALTER TABLE documents ADD COLUMN item_id TEXT")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_members_username ON members(lower(username))")
+    conn.execute("CREATE TABLE IF NOT EXISTS data_version (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)")
+    conn.execute("INSERT INTO data_version(id, v) VALUES (1, 0) ON CONFLICT (id) DO NOTHING")
     for table, cols in LATER_COLUMNS.items():
         have = None if USE_PG else {r[1] for r in conn.execute("PRAGMA table_info(%s)" % table).fetchall()}
         for col, typ in cols:
@@ -356,9 +358,17 @@ def tx(conn):
         conn.execute("ROLLBACK")
         raise
     else:
+        # every server instance compares this number before answering from memory (see version())
+        conn.execute("UPDATE data_version SET v=v+1 WHERE id=1")
         conn.execute("COMMIT")
         for fn in AFTER_WRITE:
             fn()
+
+
+def version(conn) -> int:
+    """A number that goes up with every committed change, shared by all server instances through the database."""
+    r = conn.execute("SELECT v FROM data_version WHERE id=1").fetchone()
+    return r[0] if r else -1
 
 
 def rows(conn, sql: str, args=()) -> list[dict]:

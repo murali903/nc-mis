@@ -108,30 +108,39 @@ def _ticket_ctx(conn, ticket: str, path: str) -> Ctx:
     return core.make_ctx(conn, r["member_id"])
 
 
-# Remembering answers only helps when one process serves everyone. On Vercel each instance would keep its
-# own copy and could show a page that another instance has since changed, so it is off there.
-_CACHE_ON = not os.environ.get("VERCEL")
+# Answers are remembered per sign-in and page. Several server instances run at once on Vercel, so each one
+# first reads the database's change counter (one quick query) and drops everything it remembers when another
+# instance has written since. Remembered answers also expire after two minutes, for date-based flags like overdue.
+_CACHE_ON = os.environ.get("MIS_READ_CACHE", "1") != "0"
 _ANSWERS: dict = {}
+_SEEN = [None]
+
+
+def _sync(conn) -> int:
+    v = db.version(conn)
+    if v != _SEEN[0]:
+        _SEEN[0] = v
+        _ANSWERS.clear()
+        core.forget_who()
+    return v
 
 
 def read(request: Request, fn):
-    """Answers are remembered for half a minute and dropped the moment anything is written, so a page the
-    same person opens twice costs the database nothing the second time."""
     import time
-    key = (core._GEN[0], _token(request), request.url.path, request.url.query)
-    hit = _ANSWERS.get(key) if _CACHE_ON else None
-    if hit and time.time() - hit[0] < 30:
-        return hit[1]
-    gen = core._GEN[0]
     conn = db.connect()
     try:
+        v = _sync(conn)
+        key = (v, _token(request), request.url.path, request.url.query)
+        hit = _ANSWERS.get(key) if _CACHE_ON and _token(request) else None
+        if hit and time.time() - hit[0] < 120:
+            return hit[1]
         out = fn(_ctx(conn, request))
     finally:
         conn.close()
-    if _CACHE_ON and isinstance(out, (dict, list)) and "/pdf/" not in request.url.path and "ticket" not in request.url.query:
-        if len(_ANSWERS) > 400 or any(k[0] != gen for k in list(_ANSWERS)[:1]):
+    if _CACHE_ON and _token(request) and isinstance(out, (dict, list)) and "/pdf/" not in request.url.path and "ticket" not in request.url.query:
+        if len(_ANSWERS) > 400:
             _ANSWERS.clear()
-        _ANSWERS[(gen,) + key[1:]] = (time.time(), out)
+        _ANSWERS[key] = (time.time(), out)
     return out
 
 
@@ -142,6 +151,7 @@ def write(request: Request, fn):
     conn = db.connect()
     try:
         with db.tx(conn):
+            _sync(conn)
             ctx = _ctx(conn, request)
             if key:
                 done = db.row(conn, "SELECT result FROM request_keys WHERE key=? AND member_id=?", ("req:" + key, ctx.id))
