@@ -35,6 +35,10 @@ PG_SCHEMA = os.environ.get("MIS_PG_SCHEMA", "mis")
 USE_PG = bool(DATABASE_URL)
 # On Vercel the code folder is read-only and only /tmp can be written to.
 SERVERLESS = bool(os.environ.get("VERCEL"))
+# Supabase's session pooler (port 5432) allows only a handful of clients, and every idle serverless instance
+# would hold one. On Vercel use the transaction pooler (port 6543), which shares connections between them.
+if SERVERLESS and "pooler.supabase.com:5432" in DATABASE_URL and not os.environ.get("MIS_KEEP_SESSION_POOLER"):
+    DATABASE_URL = DATABASE_URL.replace("pooler.supabase.com:5432", "pooler.supabase.com:6543")
 DATA_DIR = Path(os.environ.get("MIS_DATA_DIR", "/tmp/mis" if SERVERLESS else ROOT / "data"))
 DB_PATH = Path(os.environ.get("MIS_DB", DATA_DIR / "mis.db"))
 UPLOAD_DIR = Path(os.environ.get("MIS_UPLOADS", DATA_DIR / "uploads"))
@@ -242,7 +246,7 @@ def _pool():
             c.autocommit = True
             c.row_factory = _row_factory
             c.execute('SET search_path TO "%s"' % PG_SCHEMA)
-        _POOL = ConnectionPool(DATABASE_URL, min_size=int(os.environ.get("MIS_PG_MIN", "1" if SERVERLESS else "6")), max_size=int(os.environ.get("MIS_PG_POOL", "3" if SERVERLESS else "12")), max_idle=(20 if SERVERLESS else 3600), kwargs={"connect_timeout": 15, "prepare_threshold": None, "options": "-c search_path=%s" % PG_SCHEMA}, configure=configure, open=True)
+        _POOL = ConnectionPool(DATABASE_URL, min_size=int(os.environ.get("MIS_PG_MIN", "0" if SERVERLESS else "6")), max_size=int(os.environ.get("MIS_PG_POOL", "3" if SERVERLESS else "12")), max_idle=(20 if SERVERLESS else 3600), kwargs={"connect_timeout": 15, "prepare_threshold": None, "options": "-c search_path=%s" % PG_SCHEMA}, configure=configure, open=True)
         try:
             _POOL.wait(timeout=20)
         except Exception:

@@ -1,5 +1,6 @@
 {
   "outputDirectory": "v2/web",
+  "regions": ["bom1"],
   "functions": {
     "api/index.py": {
       "includeFiles": "v2/{server,web}/**",
