@@ -286,6 +286,8 @@ def po_detail(ctx: Ctx, po_id: str) -> dict:
     out["vendor_detail"] = db.row(ctx.conn, "SELECT * FROM vendors WHERE id=?", (p["vendor_id"],)) if p["vendor_id"] and show else None
     out["site_detail"] = db.row(ctx.conn, "SELECT s.*, o.name office_name, o.address office_address, o.city office_city, o.gstin office_gstin, o.phone office_phone, o.code office_code FROM sites s JOIN offices o ON o.id=s.office_id WHERE s.id=?", (p["site_id"],))
     out["company"] = db.row(ctx.conn, "SELECT * FROM companies WHERE id=?", (ctx.company_id,))
+    out["office_id"] = p["office_id"]
+    out["issuing_office"] = db.row(ctx.conn, "SELECT * FROM offices WHERE id=?", (p["office_id"],))
     out["version"] = p["updated_at"]
     out["documents"] = documents(ctx, "po", po_id)
     out["timeline"] = timeline(ctx, "po", po_id)

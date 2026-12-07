@@ -63,6 +63,23 @@ def reset(path=None) -> None:
             pass
 
 
+# Office addresses as printed on the company letterhead.
+OFFICE_ADDRESSES = {
+    "HYD": ("Unit 332, Kokapet Terminal\nGandipet - Kokapet Road", "Hyderabad", "Telangana", "500075"),
+    "VSKP": ("5th Floor, Square Plaza\nMadhurawada", "Visakhapatnam", "Andhra Pradesh", "530045"),
+    "BBSR": ("Plot 178/1004\nMillennium City, Pahala", "Khordha", "Odisha", "754001"),
+}
+
+
+def fill_office_addresses(conn) -> None:
+    """Fills in an office's address from the letterhead only where none has been entered, so an admin's edits are never overwritten."""
+    for code, (addr, city, state, pin) in OFFICE_ADDRESSES.items():
+        conn.execute("UPDATE offices SET address=?, city=COALESCE(NULLIF(city,''),?), state=COALESCE(NULLIF(state,''),?), pincode=COALESCE(NULLIF(pincode,''),?) "
+                     "WHERE code=? AND (address IS NULL OR address='')", (addr, city, state, pin, code))
+    conn.execute("UPDATE offices SET phone='+91 70327 03355' WHERE phone IS NULL OR phone=''")
+    conn.execute("UPDATE offices SET email='info@navyacon.com' WHERE email IS NULL OR email=''")
+
+
 def structure(conn, password: str) -> str:
     """Company, offices, sites, roles, people, settings, vendors. Returns the company id."""
     cid = db.new_id()
@@ -76,6 +93,7 @@ def structure(conn, password: str) -> str:
         oid = db.new_id()
         offices[code] = oid
         conn.execute("INSERT INTO offices(id, company_id, code, name, city, state, gstin) VALUES (?,?,?,?,?,?,?)", (oid, cid, code, name, city, state, gstin))
+    fill_office_addresses(conn)
     sites = {}
     for code, name, loc, office, budget in (("GCB", "Gachibowli Commercial Block", "Gachibowli, Hyderabad", "HYD", 2500000),
                                             ("KPH", "Kokapet Housing Phase 2", "Kokapet, Hyderabad", "HYD", 1800000),

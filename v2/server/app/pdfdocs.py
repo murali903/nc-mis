@@ -151,6 +151,33 @@ def _header(co: dict, office: dict | None = None) -> Table:
     return t
 
 
+def office_lines(co: dict, o: dict) -> list[str]:
+    """The issuing office as printed at the top of a PO: street lines, city and PIN, state, then GSTIN, PAN and contact."""
+    out = [x.strip() for x in (o.get("address") or "").splitlines() if x.strip()]
+    place = " ".join(x for x in (o.get("city"), o.get("pincode")) if x)
+    if place or o.get("state"):
+        out.append(", ".join(x for x in (place, o.get("state")) if x))
+    ids = " · ".join(x for x in ("GSTIN " + (o.get("gstin") or co.get("gstin") or ""), "PAN " + co["pan"] if co.get("pan") else "") if x.strip() != "GSTIN")
+    if ids:
+        out.append(ids)
+    contact = " · ".join(x for x in ("Ph " + (o.get("phone") or co.get("phone") or ""), o.get("email") or co.get("email") or "") if x and x != "Ph ")
+    if contact:
+        out.append(contact)
+    return out
+
+
+def _po_header(co: dict, o: dict) -> Table:
+    """Letterhead of the office the PO is issued from, with that state's GSTIN."""
+    logo = Image(str(LOGO), width=16 * mm, height=16 * mm, kind="proportional") if LOGO.exists() else ""
+    lines = [Paragraph(esc(co.get("name") or co.get("legal_name") or ""), S["co"])]
+    lines.append(P("%s office" % (o.get("name") or ""), "bold"))
+    lines += [P(x, "small") for x in office_lines(co, o)]
+    t = Table([[logo, lines]], colWidths=[20 * mm, W - 20 * mm])
+    t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                           ("LINEBELOW", (0, 0), (-1, 0), 1.6, BRAND)]))
+    return t
+
+
 def _box(label: str, rows: list[tuple[str, str]], width: float) -> Table:
     body = [[P(label.upper(), "label"), ""]] + [[P(k, "small"), P(v, "bold")] for k, v in rows if v not in (None, "")]
     t = Table(body, colWidths=[width * 0.36, width * 0.64])
@@ -277,7 +304,7 @@ def po_pdf(ctx: Ctx, po_id: str) -> tuple[bytes, str]:
     co, s, v = p["company"], p["site_detail"], p["vendor_detail"] or {}
     if p["total"] is None:
         return _po_delivery_copy(ctx, p, co, s)
-    story = [_header(co, s), P("PURCHASE ORDER", "title"),
+    story = [_po_header(co, p["issuing_office"]), P("PURCHASE ORDER", "title"),
              _pair(_box("Order", [("PO no.", p["number"]), ("Date", fdate(p["issued_at"] or p["created_at"])), ("Indent", p["indent_number"]), ("Delivery by", fdate(p["delivery_date"]))], W / 2 - 2 * mm),
                    _box("Deliver to", [("Site", s["name"]), ("Location", s["location"]), ("Office", s["office_name"])], W / 2 - 2 * mm)),
              Spacer(1, 3 * mm),
@@ -304,7 +331,7 @@ def po_pdf(ctx: Ctx, po_id: str) -> tuple[bytes, str]:
 
 def _po_delivery_copy(ctx: Ctx, p: dict, co: dict, s: dict) -> tuple[bytes, str]:
     """For people who may not see rates: what is coming and where, with no money on it at all."""
-    story = [_header(co, s), P("PURCHASE ORDER: DELIVERY COPY", "title"),
+    story = [_po_header(co, p["issuing_office"]), P("PURCHASE ORDER: DELIVERY COPY", "title"),
              _pair(_box("Order", [("PO no.", p["number"]), ("Date", fdate(p["issued_at"] or p["created_at"])), ("Indent", p["indent_number"]), ("Delivery by", fdate(p["delivery_date"]))], W / 2 - 2 * mm),
                    _box("Deliver to", [("Site", s["name"]), ("Location", s["location"]), ("Office", s["office_name"])], W / 2 - 2 * mm)),
              Spacer(1, 3 * mm), _box("Vendor", [("Name", p["vendor"])], W), Spacer(1, 5 * mm)]

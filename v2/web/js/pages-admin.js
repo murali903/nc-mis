@@ -2,7 +2,7 @@ import { h, icon, mount, GET, POST, PUT, DEL, badge, fdate, fdatetime, ago, num,
 import { S, can, loadLookups } from './state.js';
 import { donut, hbars, columns, funnel, compact, STATUS_COLOR } from './charts.js';
 
-export const adminRoutes = [['/vendors', vendors], ['/reports', reports], ['/admin/people', people], ['/admin/org', places], ['/admin/roles', roles], ['/admin/settings', settings], ['/admin/activity', activity]];
+export const adminRoutes = [['/vendors', vendors], ['/reports', reports], ['/admin/people', people], ['/admin/org', places], ['/admin/addresses', addresses], ['/admin/roles', roles], ['/admin/settings', settings], ['/admin/activity', activity]];
 
 const SHORT = { 'indent.create': 'Raise indents', 'indent.approve': 'Approve indents', 'indent.view_company': 'View all indents', 'po.create': 'Raise purchase orders', 'po.approve': 'Approve purchase orders', 'po.close': 'Close orders, assign indents', 'po.view_company': 'View all orders', 'receipt.record': 'Record receipts', 'vendor.manage': 'Manage vendors', 'admin.manage': 'Administer' };
 const PERM = {
@@ -176,8 +176,48 @@ function simpleDialog(title, fields, saveFn, extra) {
       const body = Object.fromEntries(Object.entries(els).map(([k, el]) => [k, el.value])); if (extra && extra.select) body[extra.select.key] = extra.select.el.value; body.active = active;
       const r = await run(e.currentTarget, () => saveFn(body), 'Saved'); if (r) { m.close(); await loadLookups(); reload(); } } }, 'Save')] });
 }
-const officeDialog = (o) => simpleDialog(o ? 'Edit office' : 'Add an office', [['code', 'Code', o && o.code, { req: true, hint: '2 to 5 letters or digits, e.g. HYD', max: 5, upper: true }], ['name', 'Name', o && o.name, { req: true }], ['city', 'City', o && o.city], ['state', 'State', o && o.state], ['gstin', 'GSTIN', o && o.gstin], ['address', 'Address', o && o.address], ['phone', 'Phone', o && o.phone]],
-  (b) => o ? PUT('/admin/offices/' + o.id, b) : POST('/admin/offices', b), { active: o ? !!o.active : true, showActive: !!o });
+// ---------------------------------------------------------------- office addresses
+// Each state office has its own address and GSTIN. A purchase order prints the letterhead of the office it is issued from.
+const STATES = ['Andhra Pradesh', 'Chhattisgarh', 'Delhi', 'Gujarat', 'Karnataka', 'Kerala', 'Madhya Pradesh', 'Maharashtra', 'Odisha', 'Tamil Nadu', 'Telangana', 'West Bengal'];
+function addressBlock(o) {
+  return h('div', { class: 'addr-block' },
+    (o.address || '').split('\n').filter(Boolean).map((l) => h('div', null, l)),
+    h('div', null, [[o.city, o.pincode].filter(Boolean).join(' '), o.state].filter(Boolean).join(', ')),
+    o.gstin ? h('div', { class: 'muted small' }, 'GSTIN ', h('span', { class: 'mono' }, o.gstin)) : h('div', { class: 'muted small' }, 'No GSTIN entered'),
+    h('div', { class: 'muted small' }, [o.phone, o.email].filter(Boolean).join(' · ')));
+}
+async function addresses() {
+  need('admin.manage');
+  const l = await loadLookups();
+  const offices = l.offices.slice().sort((a, b) => (b.active - a.active) || a.name.localeCompare(b.name));
+  const sitesOf = (o) => l.sites.filter((s) => s.office_id === o.id && s.active).map((s) => s.code);
+  return h('div', null, pageHead('Office addresses', 'Our address and GSTIN in each state. A purchase order prints the address of the office it is issued from; by default that is the office of the site.',
+    h('button', { class: 'btn', onclick: () => officeDialog() }, icon('plus', 16), 'Add an office')),
+    h('div', { class: 'grid two' }, offices.map((o) => section(null,
+      h('div', { style: 'display:flex;justify-content:space-between;gap:12px;align-items:flex-start' },
+        h('div', null, h('h3', { style: 'margin:0 0 6px' }, o.name, ' ', h('span', { class: 'mono muted small' }, o.code), o.active ? null : h('span', { class: 'badge neutral', style: 'margin-left:6px' }, 'Inactive')), addressBlock(o),
+          h('div', { class: 'muted small', style: 'margin-top:8px' }, sitesOf(o).length ? 'Sites: ' + sitesOf(o).join(', ') : 'No active sites')),
+        h('button', { class: 'btn sm', onclick: () => officeDialog(o) }, icon('edit', 15), 'Edit'))))));
+}
+function officeDialog(o) {
+  o = o || {};
+  const inp = (v, attrs = {}) => h('input', Object.assign({ value: v || '' }, attrs));
+  const el = { code: inp(o.code, { maxlength: 5, style: 'text-transform:uppercase', placeholder: 'HYD' }), name: inp(o.name, { placeholder: 'Hyderabad' }),
+    address: h('textarea', { rows: 3, placeholder: 'Unit, building\nStreet, area' }), city: inp(o.city), pincode: inp(o.pincode, { maxlength: 7, inputmode: 'numeric' }),
+    state: select([['', 'Choose a state']].concat(STATES.map((s) => [s, s])), o.state || ''), gstin: inp(o.gstin, { maxlength: 15, style: 'text-transform:uppercase', placeholder: '15 characters' }),
+    phone: inp(o.phone), email: inp(o.email, { type: 'email' }) };
+  el.address.value = o.address || '';
+  let active = o.id ? !!o.active : true;
+  const m = modal({ wide: true, title: o.id ? 'Edit ' + o.name + ' office' : 'Add an office', body: [h('div', { class: 'form-grid' },
+    field('Code', el.code, { required: true, hint: '2 to 5 letters or digits; it appears in PO numbers' }), field('Name', el.name, { required: true }),
+    field('Address', el.address, { hint: 'One line per row, as it should print' }), h('div', null, field('City', el.city), field('PIN code', el.pincode)),
+    field('State', el.state), field('GSTIN', el.gstin, { hint: 'Registration in this state; it prints on POs issued from here' }),
+    field('Phone', el.phone), field('Email', el.email)), o.id ? checkbox('Active (POs can be issued from it)', active, (c) => { active = c; }) : null],
+    actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), h('button', { class: 'btn primary', onclick: async (e) => {
+      const body = Object.fromEntries(Object.entries(el).map(([k, x]) => [k, x.value])); body.code = body.code.toUpperCase(); body.gstin = body.gstin.toUpperCase(); body.active = active;
+      const r = await run(e.currentTarget, () => o.id ? PUT('/admin/offices/' + o.id, body) : POST('/admin/offices', body), 'Saved');
+      if (r) { m.close(); await loadLookups(); reload(); } } }, 'Save')] });
+}
 function siteDialog(s) {
   const el = select(S.lookups.offices.filter((x) => x.active).map((x) => [x.id, x.name]), s ? s.office_id : '');
   simpleDialog(s ? 'Edit site' : 'Add a site', [['code', 'Code', s && s.code, { req: true, hint: '2 to 5 letters or digits, e.g. GCB', max: 5, upper: true }], ['name', 'Name', s && s.name, { req: true }], ['location', 'Location', s && s.location], ['budget', 'Budget (Rs)', s && s.budget ? String(s.budget) : '', { hint: 'Total spend planned for this site. Leave empty for no budget.' }]],

@@ -47,7 +47,7 @@ function navItems() {
       ['#/receipts', 'Receipts (GRN)', 'package', true], ['#/local', 'Local purchases', 'bag', true]]],
     ['Procurement', [['#/vendors', 'Vendors', 'store', canAny('vendor.manage', 'po.create', 'po.view_company', 'admin.manage')]]],
     ['Insight', [['#/reports', 'Reports', 'chart', REPORTS()]]],
-    ['Administration', [['#/admin/people', 'People and reporting', 'users', can('admin.manage')], ['#/admin/org', 'Sites and offices', 'building', can('admin.manage')],
+    ['Administration', [['#/admin/people', 'People and reporting', 'users', can('admin.manage')], ['#/admin/org', 'Sites and offices', 'building', can('admin.manage')], ['#/admin/addresses', 'Office addresses', 'store', can('admin.manage')],
       ['#/admin/roles', 'Roles and limits', 'shield', can('admin.manage')], ['#/admin/settings', 'Settings', 'sliders', can('admin.manage')],
       ['#/admin/activity', 'Activity log', 'history', REPORTS()]]],
   ].map(([t, items]) => [t, items.filter((i) => i[3])]).filter(([, items]) => items.length);

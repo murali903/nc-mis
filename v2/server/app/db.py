@@ -320,6 +320,7 @@ LATER_COLUMNS = {
     "pos": [("approved_by", "TEXT"), ("needs_reapproval", "INTEGER NOT NULL DEFAULT 0"), ("amend_count", "INTEGER NOT NULL DEFAULT 0")],
     "grns": [("reversed_at", "TEXT"), ("reversed_by", "TEXT"), ("reverse_reason", "TEXT")],
     "members": [("updated_at", "TEXT")],
+    "offices": [("pincode", "TEXT"), ("email", "TEXT")],
     "local_purchases": [("escalated_by", "TEXT NOT NULL DEFAULT '[]'")],
     "roles": [("active", "INTEGER NOT NULL DEFAULT 1")],
 }

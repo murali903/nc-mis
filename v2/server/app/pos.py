@@ -173,6 +173,17 @@ def save_draft(ctx: Ctx, data: dict, po_id: str | None = None) -> dict:
         log(conn, "po", po_id, ctx.id, "Amendment saved", ("Changes: " + "; ".join(changes)) if changes else "No change to vendor, dates or items")
     else:
         log(conn, "po", po_id, ctx.id, "Draft saved")
+    # The office the PO is issued from decides the address and GSTIN printed on it. It starts as the site's office
+    # and can be changed until the PO has a number (the number carries the office code).
+    want = clean(data.get("office_id"))
+    cur = db.row(conn, "SELECT number, office_id FROM pos WHERE id=?", (po_id,))
+    if want and want != cur["office_id"]:
+        if cur["number"]:
+            raise RuleError("The issuing office cannot change once the PO has a number")
+        o = db.row(conn, "SELECT active FROM offices WHERE id=? AND company_id=?", (want, ctx.company_id))
+        if not o or not o["active"]:
+            raise RuleError("Choose an active office to issue from")
+        conn.execute("UPDATE pos SET office_id=? WHERE id=?", (want, po_id))
     conn.execute("DELETE FROM po_items WHERE po_id=?", (po_id,))
     for n, ln in enumerate(lines, 1):
         conn.execute("INSERT INTO po_items(id, po_id, indent_item_id, line_no, description, unit, quantity, rate, gst_pct, over_reason) "

@@ -33,7 +33,13 @@ async function form({ id, query }) {
   const remarks = h('textarea', { rows: 2, placeholder: 'Delivery instructions, special conditions, anything the approver should know' }); remarks.value = po ? po.remarks || '' : '';
   const decl = h('textarea', { rows: 2, placeholder: 'Only if there is no quotation: say why' }); decl.value = po ? po.quotation_declaration || '' : '';
   const reason = h('textarea', { rows: 2, placeholder: 'Why is this being bought without an indent' }); reason.value = po ? po.no_indent_reason || '' : '';
+  // The office the PO is issued from: its address and GSTIN print on the PO. It follows the site until changed by hand.
+  const officeOf = (siteId) => (S.lookups.sites.find((s) => s.id === siteId) || {}).office_id || '';
+  const officeSel = select([['', 'Office of the delivery site']].concat(S.lookups.offices.filter((o) => o.active || (po && o.id === po.office_id)).map((o) => [o.id, o.name + (o.state ? ', ' + o.state : '')])), po ? po.office_id : officeOf(ind ? ind.site_id : ''));
+  let officeTouched = !!po;
+  officeSel.addEventListener('change', () => { officeTouched = true; });
   const siteSel = select([['', 'Choose a site']].concat(S.lookups.sites.filter((s) => s.active).map((s) => [s.id, s.name + ' (' + s.code + ')'])), po ? po.site_id : '');
+  siteSel.addEventListener('change', () => { if (!officeTouched) officeSel.value = officeOf(siteSel.value); });
   const terms = Object.fromEntries(TERMS.map(([k]) => [k, h('input', { list: 'terms-' + k, value: po ? po.terms[k] || '' : '', placeholder: 'Choose or type' })]));
   const notes = h('textarea', { rows: 2, placeholder: 'Other terms' }); notes.value = po ? (po.terms.notes || '') : '';
   const gstDefault = Number(S.lookups.settings.default_gst || 18);
@@ -84,7 +90,7 @@ async function form({ id, query }) {
   overBox();
 
   const payload = () => ({
-    indent_id: ind ? ind.id : null, site_id: ind ? ind.site_id : siteSel.value, vendor_id: vendor.value, delivery_date: date.value, remarks: remarks.value, quotation_declaration: decl.value,
+    office_id: officeSel.value || undefined, indent_id: ind ? ind.id : null, site_id: ind ? ind.site_id : siteSel.value, vendor_id: vendor.value, delivery_date: date.value, remarks: remarks.value, quotation_declaration: decl.value,
     version: po ? po.version : undefined, no_indent_reason: reason.value, terms: { ...Object.fromEntries(Object.entries(terms).map(([k, el]) => [k, el.value])), notes: notes.value },
     items: rows.filter(used).filter((r) => ind ? Number(r.quantity) > 0 : true).map((r) => ({ indent_item_id: r.indent_item_id, description: r.description, unit: r.unit, quantity: r.quantity, rate: r.rate, gst_pct: r.gst_pct, over_reason: r.over_reason })),
   });
@@ -103,7 +109,9 @@ async function form({ id, query }) {
     po && po.last_remarks ? h('div', { class: 'callout warn' }, icon('alert'), h('div', null, h('b', null, 'Sent back: '), po.last_remarks)) : null,
     section('Order', h('div', { class: 'form-grid' },
       field('Vendor', vendor, { required: true, hint: can('vendor.manage') ? h('a', { href: '#/vendors' }, 'Add a vendor') : null }), field('Delivery date', date, { required: true }),
-      ind ? null : field('Delivery site', siteSel, { required: true }), ind ? null : h('div', { class: 'wide' }, field('Reason for buying without an indent', reason, { required: true })),
+      ind ? null : field('Delivery site', siteSel, { required: true }),
+      po && po.number ? field('Issued from', h('div', null, officeSel.selectedOptions[0] ? officeSel.selectedOptions[0].textContent : ''), { hint: 'Fixed once the PO has a number' })
+        : field('Issued from', officeSel, { hint: 'Its address and GSTIN print on the PO' }), ind ? null : h('div', { class: 'wide' }, field('Reason for buying without an indent', reason, { required: true })),
       h('div', { class: 'wide' }, field('Remarks', remarks, { required: true })))),
     section('Items', overWrap, ed.node),
     section('Terms', h('div', { class: 'form-grid' }, TERMS.map(([k, label, opts]) => [h('datalist', { id: 'terms-' + k }, opts.map((o) => h('option', { value: o }))), field(label, terms[k])]), h('div', { class: 'wide' }, field('Other terms', notes)))),
@@ -203,7 +211,7 @@ function whatsapp(p) {
 async function printView({ id }) {
   const p = await GET('/pos/' + id);
   if (p.status === 'draft') throw new Error('A draft has no printed form yet');
-  const co = p.company, s = p.site_detail, v = p.vendor_detail || {};
+  const co = p.company, s = p.site_detail, v = p.vendor_detail || {}, o = p.issuing_office || {};
   const sub = (x) => Number(x.quantity) * Number(x.rate);
   const gst = p.items.map((x) => ({ pct: x.gst_pct, amt: sub(x) * x.gst_pct / 100 }));
   const gstTot = gst.reduce((a, g) => a + g.amt, 0);
@@ -212,7 +220,9 @@ async function printView({ id }) {
     h('div', { class: 'page-head no-print' }, h('div', null, h('button', { class: 'back', onclick: () => { location.hash = '#/pos/' + id; } }, 'Back to purchase order'), h('h1', null, 'Print ' + p.number)),
       h('div', { class: 'page-actions' }, pdfButtons('po', id), h('button', { class: 'btn primary', onclick: () => window.print() }, icon('printer', 16), 'Print'))),
     h('article', { class: 'doc' },
-      h('div', { class: 'doc-head' }, h('div', null, h('div', { class: 'co' }, co.name.toUpperCase()), h('div', { class: 'addr' }, (s.office_name || '') + ' office: ' + [s.office_address, s.office_city].filter(Boolean).join(', ')), h('div', { class: 'addr' }, 'GSTIN ' + (s.office_gstin || co.gstin || '') + ' · PAN ' + (co.pan || ''))), h('img', { src: 'img/navya-logo.png', alt: 'Navya Constructions' })),
+      h('div', { class: 'doc-head' }, h('div', null, h('div', { class: 'co' }, co.name.toUpperCase()), h('div', { class: 'addr' }, h('b', null, (o.name || '') + ' office')), (o.address || '').split('\n').filter(Boolean).map((l) => h('div', { class: 'addr' }, l)),
+          h('div', { class: 'addr' }, [[o.city, o.pincode].filter(Boolean).join(' '), o.state].filter(Boolean).join(', ')),
+          h('div', { class: 'addr' }, 'GSTIN ' + (o.gstin || co.gstin || '') + (co.pan ? ' · PAN ' + co.pan : '')), h('div', { class: 'addr' }, [o.phone || co.phone, o.email || co.email].filter(Boolean).join(' · '))), h('img', { src: 'img/navya-logo.png', alt: 'Navya Constructions' })),
       h('h2', null, 'PURCHASE ORDER'),
       h('div', { class: 'two' }, h('div', { class: 'box' }, h('h5', null, 'Order'), h('div', null, h('b', null, 'PO No: '), p.number), h('div', null, h('b', null, 'Date: '), fdate(p.issued_at || p.created_at)), p.indent_number ? h('div', null, h('b', null, 'Indent: '), p.indent_number) : null, h('div', null, h('b', null, 'Delivery by: '), fdate(p.delivery_date))),
         h('div', { class: 'box' }, h('h5', null, 'Deliver to'), h('div', null, h('b', null, s.name)), h('div', null, s.location || ''))),

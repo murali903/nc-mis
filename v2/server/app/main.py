@@ -28,6 +28,9 @@ def _prepare_database():
     conn = db.connect()
     try:
         db.init(conn)
+        with db.tx(conn):
+            from . import seed
+            seed.fill_office_addresses(conn)
     finally:
         conn.close()
     try:

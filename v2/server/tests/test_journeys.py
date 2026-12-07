@@ -516,6 +516,27 @@ class Journey(unittest.TestCase):
         if clerk["updated_at"]:
             self.refused("admin", "PUT", "/admin/users/" + clerk["id"], "someone else", json={"phone": "9848012346", "version": "2000-01-01 00:00:00"})
 
+    def test_25_issuing_office(self):
+        offices = {o["code"]: o for o in self.call("admin", "GET", "/lookups").json()["offices"]}
+        vz = offices["VSKP"]
+        self.assertIn("Square Plaza", vz["address"]); self.assertEqual(vz["pincode"], "530045")
+        base = {k: vz[k] for k in ("code", "name", "address", "city", "state", "pincode", "phone", "email")}
+        self.refused("admin", "PUT", "/admin/offices/" + vz["id"], "another state", json=dict(base, gstin="36AADFN7300H1ZI"))
+        self.refused("admin", "PUT", "/admin/offices/" + vz["id"], "6 digits", json=dict(base, gstin=vz["gstin"], pincode="5300"))
+        self.call("admin", "PUT", "/admin/offices/" + vz["id"], json=dict(base, gstin=vz["gstin"]))
+        i = self.approved_indent(items=[{"description": "ZZ office test", "unit": "no", "quantity": 5}])
+        p = self.po("proc", i, qty=5, rate=100)
+        self.assertEqual(self.call("proc", "GET", "/pos/" + p["id"]).json()["issuing_office"]["code"], "HYD")   # follows the site
+        d = self.call("proc", "GET", "/pos/" + p["id"]).json()
+        body = {"indent_id": i["id"], "vendor_id": d["vendor_id"], "delivery_date": d["delivery_date"], "remarks": "x", "quotation_declaration": "Rate contract", "office_id": vz["id"],
+                "items": [{"indent_item_id": x["indent_item_id"], "description": x["description"], "unit": x["unit"], "quantity": x["quantity"], "rate": x["rate"], "gst_pct": x["gst_pct"]} for x in d["items"]]}
+        self.call("proc", "PUT", "/pos/" + p["id"], json=body)
+        p = self.call("proc", "POST", "/pos/%s/issue" % p["id"]).json()
+        self.assertTrue(p["number"].startswith("NC-PO-VSKP"))
+        self.assertEqual(p["issuing_office"]["gstin"][:2], "37")
+        self.refused("proc", "PUT", "/pos/" + p["id"], json=dict(body, office_id=offices["HYD"]["id"]))
+        self.assertEqual(self.call("proc", "GET", "/pdf/po/" + p["id"]).status_code, 200)
+
     def test_23_ticket_and_retry(self):
         self.assertEqual(self.c.get("/api/lookups?token=" + self.as_("md")["Authorization"][7:]).status_code, 403)
         i = self.indent(items=[{"description": "ZZ ticket", "unit": "no", "quantity": 1}])

@@ -226,8 +226,23 @@ def delete_user(ctx: Ctx, mid: str) -> dict:
 def save_office(ctx: Ctx, data: dict, office_id: str | None = None) -> dict:
     _admin(ctx)
     code = numbering.check_code(data.get("code"), "office")
+    gst = clean(data.get("gstin")).upper().replace(" ", "") or None
+    state = clean(data.get("state")) or None
+    if gst:
+        if not gstin_ok(gst):
+            raise RuleError("%s is not a valid GSTIN" % gst)
+        want = STATE_CODES.get((state or "").lower())
+        if want and gst[:2] != want:
+            raise RuleError("A GSTIN for %s starts with %s; %s is registered in another state" % (state, want, gst))
+    pin = re.sub(r"\s", "", clean(data.get("pincode"))) or None
+    if pin and not re.match(r"^[1-9][0-9]{5}$", pin):
+        raise RuleError("A PIN code has 6 digits")
+    email = clean(data.get("email")) or None
+    if email:
+        from .accounts import email_ok
+        email = email_ok(email)
     f = (req(data.get("name"), "Name"), clean(data.get("address")) or None, clean(data.get("city")) or None,
-         clean(data.get("state")) or None, clean(data.get("gstin")) or None, clean(data.get("phone")) or None)
+         state, gst, (clean(data.get("phone")) if phone_ok(data.get("phone")) else None))
     if office_id:
         get_or_404(ctx.conn, "offices", office_id, ctx.company_id, "Office")
         ctx.conn.execute("UPDATE offices SET name=?, address=?, city=?, state=?, gstin=?, phone=?, code=?, active=? WHERE id=?", f + (code, 1 if data.get("active", True) else 0, office_id))
@@ -236,7 +251,8 @@ def save_office(ctx: Ctx, data: dict, office_id: str | None = None) -> dict:
             raise RuleError("An office with code %s already exists" % code)
         office_id = db.new_id()
         ctx.conn.execute("INSERT INTO offices(id, company_id, name, address, city, state, gstin, phone, code) VALUES (?,?,?,?,?,?,?,?,?)", (office_id, ctx.company_id) + f + (code,))
-    audit(ctx, "office_saved", "office", office_id, code=code, name=f[0])
+    ctx.conn.execute("UPDATE offices SET pincode=?, email=? WHERE id=?", (pin, email, office_id))
+    audit(ctx, "office_saved", "office", office_id, code=code, name=f[0], address=f[1], city=f[2], state=state, gstin=gst, pincode=pin)
     return db.row(ctx.conn, "SELECT * FROM offices WHERE id=?", (office_id,))
 
 
@@ -349,6 +365,10 @@ def save_settings(ctx: Ctx, data: dict) -> dict:
     audit(ctx, "settings_saved", "settings", ctx.company_id, **{k: str(v) for k, v in data.items() if k in SETTING_KEYS})
     return {r["key"]: r["value"] for r in db.rows(ctx.conn, "SELECT key, value FROM settings WHERE company_id=?", (ctx.company_id,))}
 
+
+# The first two digits of a GSTIN are the state's code.
+STATE_CODES = {"telangana": "36", "andhra pradesh": "37", "odisha": "21", "karnataka": "29", "tamil nadu": "33", "maharashtra": "27",
+               "kerala": "32", "chhattisgarh": "22", "west bengal": "19", "delhi": "07", "gujarat": "24", "madhya pradesh": "23"}
 
 GSTIN = re.compile(r"^[0-3][0-9][A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 _GST_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
