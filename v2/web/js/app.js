@@ -220,7 +220,7 @@ window.addEventListener('mis-data', () => {
   }, 150);
 });
 // warm the pages people open most, so the first visit is as quick as the second
-function warm() { ['/indents', '/pos', '/receipts', '/local', '/approvals', '/vendors'].forEach((p, i) => setTimeout(() => GET(p).catch(() => {}), 1500 + i * 300)); }
+function warm() { ['/indents', '/pos', '/receipts', '/local'].forEach((p, i) => setTimeout(() => GET(p).catch(() => {}), 1500 + i * 300)); }
 window.addEventListener('hashchange', () => { if (S.me && shell) render(); else start(); });
 setInterval(() => { if (S.me && !document.hidden) refreshBadges(); }, 45000);
 start();

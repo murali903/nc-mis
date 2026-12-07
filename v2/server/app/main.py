@@ -723,11 +723,11 @@ def budgets(request: Request):
 
 
 @app.get("/api/vendor-stats")
-def vendor_stats(request: Request):
+def vendor_stats(request: Request, from_: str = Query("", alias="from"), to: str = ""):
     def go(ctx: Ctx):
         if not any(ctx.me.can(p) for p in (model.VENDOR_MANAGE, model.PO_CREATE, model.PO_VIEW_COMPANY, model.ADMIN)):
             raise Forbidden("Your role cannot see vendor figures")
-        return insights.vendor_stats(ctx)
+        return insights.vendor_stats(ctx, _day_arg(from_), _day_arg(to))
     return read(request, go)
 
 

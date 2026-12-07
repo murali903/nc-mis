@@ -15,12 +15,27 @@ const checkbox = (label, checked, onchange) => h('label', { class: 'inline-check
 const reload = () => window.dispatchEvent(new HashChangeEvent('hashchange'));
 
 // ---------------------------------------------------------------- vendors
+// The period picks which orders the figures count (by issue date); the vendor list itself is always complete.
 async function vendors() {
-  const rows = (await loadLookups()).vendors;
-  const stats = await GET('/vendor-stats').catch(() => ({}));
-  rows.forEach((r) => { r.st = stats[r.id] || {}; });
+  const box = h('div');
+  const show = async (v) => {
+    const [a, b] = v.range;
+    box.style.opacity = '0.6';
+    try { mount(box, await vendorTable(a || b ? '?from=' + a + '&to=' + b : '')); } finally { box.style.opacity = ''; }
+  };
+  const picker = periodPicker((v) => { show(v).catch(() => {}); }, { remember: 'vendors', label: 'Orders issued in' });
+  await show(picker.value());
   const edit = can('vendor.manage');
   return h('div', null, pageHead('Vendors', 'Suppliers used on purchase orders.', edit ? h('button', { class: 'btn primary', onclick: () => vendorDialog() }, icon('plus', 16), 'Add a vendor') : null),
+    h('div', { class: 'toolbar period-bar' }, h('span', { class: 'muted small' }, 'Order figures for'), picker), box);
+}
+
+async function vendorTable(q) {
+  const rows = (await loadLookups()).vendors.map((v) => ({ ...v }));
+  const stats = await GET('/vendor-stats' + q).catch(() => ({}));
+  rows.forEach((r) => { r.st = stats[r.id] || {}; });
+  const edit = can('vendor.manage');
+  return h('div', null,
     listTable({ columns: [{ key: 'name', label: 'Vendor', render: (r) => [h('strong', null, r.name), r.active ? null : h('span', { class: 'badge neutral', style: 'margin-left:8px' }, 'Inactive')] }, { key: 'category', label: 'Supplies' }, { key: 'contact', label: 'Contact', render: (r) => [r.contact || '', r.phone ? h('div', { class: 'cell-sub' }, r.phone) : null] },
       { key: 'orders', label: 'Orders', cls: 'num', render: (r) => r.st.orders || 0, sortValue: (r) => r.st.orders || 0 }, { key: 'spend', label: 'Order value', cls: 'num', render: (r) => r.st.spend ? inr(r.st.spend) : '', sortValue: (r) => r.st.spend || 0 },
       { key: 'ontime', label: 'On time', cls: 'num', render: (r) => r.st.on_time_pct == null ? h('span', { class: 'muted' }, 'n/a') : h('span', { class: 'badge ' + (r.st.on_time_pct >= 80 ? 'success' : r.st.on_time_pct >= 50 ? 'warning' : 'danger') }, r.st.on_time_pct + '%'), sortValue: (r) => r.st.on_time_pct == null ? -1 : r.st.on_time_pct },

@@ -28,23 +28,39 @@ def budgets(ctx: Ctx) -> list[dict]:
     return out
 
 
-def vendor_stats(ctx: Ctx) -> dict:
-    """Spend, on-time delivery and damage rate per vendor."""
-    res = {}
-    for v in db.rows(ctx.conn, "SELECT id FROM vendors WHERE company_id=?", (ctx.company_id,)):
-        pos = db.rows(ctx.conn, "SELECT * FROM pos WHERE vendor_id=? AND status NOT IN ('draft','cancelled')", (v["id"],))
-        spend = sum(p["total"] for p in pos)
-        done = [p for p in pos if p["status"] in ("fulfilled", "closed")]
-        on_time = 0
-        for p in done:
-            last = ctx.conn.execute("SELECT MAX(received_at) FROM grns WHERE po_id=?", (p["id"],)).fetchone()[0]
-            if last and p["delivery_date"] and last[:10] <= p["delivery_date"]:
-                on_time += 1
-        grns = ctx.conn.execute("SELECT COUNT(*) FROM grns g JOIN pos p ON p.id=g.po_id WHERE p.vendor_id=?", (v["id"],)).fetchone()[0]
-        bad = ctx.conn.execute("SELECT COUNT(DISTINCT g.id) FROM grns g JOIN pos p ON p.id=g.po_id JOIN grn_items gi ON gi.grn_id=g.id WHERE p.vendor_id=? AND gi.condition<>'good'", (v["id"],)).fetchone()[0]
-        res[v["id"]] = {"orders": len(pos), "spend": round(spend, 2), "completed": len(done), "on_time_pct": round(on_time / len(done) * 100) if done else None,
-                        "receipts": grns, "damaged_pct": round(bad / grns * 100) if grns else None}
-    return res
+def vendor_stats(ctx: Ctx, frm: str = "", to: str = "") -> dict:
+    """Spend, on-time delivery and damage rate per vendor, for orders issued in the period (all time if none).
+    Reversed receipts do not count. Four queries for all vendors together."""
+    within = views._within(frm, to)
+    cid = ctx.company_id
+    pos = [p for p in db.rows(ctx.conn, "SELECT id, vendor_id, status, total, delivery_date, issued_at, created_at FROM pos WHERE company_id=? AND vendor_id IS NOT NULL "
+                                        "AND status NOT IN ('draft','cancelled')", (cid,)) if within(p["issued_at"] or p["created_at"])]
+    last, grns_of = {}, {}
+    for g in db.rows(ctx.conn, "SELECT id, po_id, received_at FROM grns WHERE company_id=? AND po_id IS NOT NULL AND reversed_at IS NULL", (cid,)):
+        grns_of.setdefault(g["po_id"], []).append(g["id"])
+        day = views._day(g["received_at"])
+        if day > last.get(g["po_id"], ""):
+            last[g["po_id"]] = day
+    bad = {r["grn_id"] for r in db.rows(ctx.conn, "SELECT DISTINCT gi.grn_id FROM grn_items gi JOIN grns g ON g.id=gi.grn_id WHERE g.company_id=? AND gi.condition<>'good'", (cid,))}
+    res = {v["id"]: {"orders": 0, "spend": 0, "completed": 0, "on_time": 0, "receipts": 0, "bad": 0}
+           for v in db.rows(ctx.conn, "SELECT id FROM vendors WHERE company_id=?", (cid,))}
+    for p in pos:
+        r = res.get(p["vendor_id"])
+        if r is None:
+            continue
+        r["orders"] += 1
+        r["spend"] += p["total"] or 0
+        if p["status"] in ("fulfilled", "closed"):
+            r["completed"] += 1
+            if last.get(p["id"]) and p["delivery_date"] and last[p["id"]] <= p["delivery_date"]:
+                r["on_time"] += 1
+        gs = grns_of.get(p["id"], [])
+        r["receipts"] += len(gs)
+        r["bad"] += sum(1 for g in gs if g in bad)
+    return {vid: {"orders": r["orders"], "spend": round(r["spend"], 2), "completed": r["completed"],
+                  "on_time_pct": round(r["on_time"] / r["completed"] * 100) if r["completed"] else None,
+                  "receipts": r["receipts"], "damaged_pct": round(r["bad"] / r["receipts"] * 100) if r["receipts"] else None}
+            for vid, r in res.items()}
 
 
 def search(ctx: Ctx, q: str) -> list[dict]:
