@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import sqlite3
 from pathlib import Path
 
-from fastapi import Body, FastAPI, File, Form, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -286,8 +287,9 @@ def lookups(request: Request):
 
 
 @app.get("/api/dashboard")
-def dashboard(request: Request):
-    return read(request, views.dashboard)
+def dashboard(request: Request, from_: str = Query("", alias="from"), to: str = ""):
+    day = lambda v: v if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v or "") else ""
+    return read(request, lambda ctx: views.dashboard(ctx, day(from_), day(to)))
 
 
 @app.get("/api/reports")

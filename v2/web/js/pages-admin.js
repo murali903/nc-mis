@@ -263,5 +263,5 @@ async function activity() {
   const label = (type) => { const [a, b] = type.split('.'); const w = (b || a).replace(/_/g, ' '); return (EV[a] ? EV[a] + ' ' : '') + (b ? w : ''); };
   return h('div', null, pageHead('Activity log', 'An append-only record of business events: who did what, and when.'),
     listTable({ columns: [{ key: 'at', label: 'When', render: (e) => fdatetime(e.at) }, { key: 'type', label: 'Event', render: (e) => label(e.type), sortValue: (e) => label(e.type) }, { key: 'actor', label: 'By' }, { key: 'ref', label: 'Reference', render: (e) => e.payload.number || '' }, { key: 'entity_type', label: 'Record', render: (e) => EV[e.entity_type] || e.entity_type }],
-      rows: rows.map((e) => ({ ...e, ref: e.payload.number || '' })), searchKeys: ['type', 'actor', 'ref'], csvName: 'activity-log', emptyMsg: 'Nothing recorded yet', filters: [{ key: 'entity_type', label: 'All records', options: [...new Set(rows.map((e) => e.entity_type))].map((x) => [x, EV[x] || x]) }] }));
+      rows: rows.map((e) => ({ ...e, ref: e.payload.number || '' })), searchKeys: ['type', 'actor', 'ref'], csvName: 'activity-log', dateKey: 'at', emptyMsg: 'Nothing recorded yet', filters: [{ key: 'entity_type', label: 'All records', options: [...new Set(rows.map((e) => e.entity_type))].map((x) => [x, EV[x] || x]) }] }));
 }

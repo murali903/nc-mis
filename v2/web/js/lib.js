@@ -292,8 +292,55 @@ export function kv(pairs) {
 export function link(href, text) { return h('a', { href }, text); }
 
 // ---------------------------------------------------------------- list table with search, sort, filter, CSV
-export function listTable({ columns, rows, filters = [], searchKeys = [], empty: emptyMsg, csvName, onRow, initialSort }) {
+// ---------------------------------------------------------------- time periods
+// A stored time (UTC) or date as the India calendar day, 'YYYY-MM-DD'.
+export function istDay(raw) {
+  if (!raw) return '';
+  if (!/[ T]\d/.test(String(raw))) return String(raw).slice(0, 10);
+  const d = IST(asTime(raw)); if (isNaN(d)) return '';
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+const ymd = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+export const PERIODS = [['', 'All time'], ['today', 'Today'], ['week', 'This week'], ['month', 'This month'], ['last_month', 'Last month'], ['quarter', 'Last 3 months'], ['fy', 'This financial year'], ['custom', 'Custom dates']];
+// The first and last India day of a period; '' means open at that end.
+export function periodRange(key, from, to) {
+  const t = IST(new Date()), y = t.getFullYear(), m = t.getMonth();
+  if (key === 'today') return [ymd(t), ymd(t)];
+  if (key === 'week') { const s = new Date(t); s.setDate(t.getDate() - ((t.getDay() + 6) % 7)); return [ymd(s), ymd(t)]; }
+  if (key === 'month') return [ymd(new Date(y, m, 1)), ymd(t)];
+  if (key === 'last_month') return [ymd(new Date(y, m - 1, 1)), ymd(new Date(y, m, 0))];
+  if (key === 'quarter') { const s = new Date(t); s.setMonth(m - 3); return [ymd(s), ymd(t)]; }
+  if (key === 'fy') return [ymd(new Date(m >= 3 ? y : y - 1, 3, 1)), ymd(t)];
+  if (key === 'custom') return [from || '', to || ''];
+  return ['', ''];
+}
+// A period choice with two date boxes for custom dates. remember: a name to keep the choice for this browser tab.
+export function periodPicker(onChange, { remember, label = 'Period' } = {}) {
+  let saved = {};
+  try { saved = JSON.parse(sessionStorage.getItem('mis_period_' + remember) || '{}'); } catch (e) { /* none */ }
+  const sel = select(PERIODS, saved.key || '', { 'aria-label': label });
+  const from = h('input', { type: 'date', value: saved.from || '', 'aria-label': 'From date' });
+  const to = h('input', { type: 'date', value: saved.to || '', 'aria-label': 'To date' });
+  const custom = h('span', { class: 'period-custom' }, from, h('span', { class: 'muted small' }, 'to'), to);
+  const value = () => ({ key: sel.value, range: periodRange(sel.value, from.value, to.value) });
+  const fire = () => {
+    custom.style.display = sel.value === 'custom' ? '' : 'none';
+    if (remember) { try { sessionStorage.setItem('mis_period_' + remember, JSON.stringify({ key: sel.value, from: from.value, to: to.value })); } catch (e) { /* full */ } }
+    onChange(value());
+  };
+  sel.addEventListener('change', fire); from.addEventListener('change', fire); to.addEventListener('change', fire);
+  custom.style.display = sel.value === 'custom' ? '' : 'none';
+  const el = h('span', { class: 'period' }, sel, custom);
+  el.value = value;
+  return el;
+}
+export const inRange = (raw, [a, b]) => { if (!a && !b) return true; const d = istDay(raw); if (!d) return false; return (!a || d >= a) && (!b || d <= b); };
+
+export function listTable({ columns, rows, filters = [], searchKeys = [], empty: emptyMsg, csvName, onRow, initialSort, dateKey, dateLabel }) {
   const state = { q: '', sort: initialSort || null, dir: 1, filter: {} };
+  let range = ['', ''];
+  const period = dateKey ? periodPicker((v) => { range = v.range; draw(); }, { remember: csvName || dateKey, label: dateLabel || 'Period' }) : null;
+  if (period) range = period.value().range;
   const body = h('tbody'); const count = h('span', { class: 'muted small' });
   const search = h('input', { type: 'search', class: 'search', placeholder: 'Search', 'aria-label': 'Search' });
   const selects = filters.map((f) => {
@@ -305,6 +352,7 @@ export function listTable({ columns, rows, filters = [], searchKeys = [], empty:
   function filtered() {
     let out = rows.filter((r) => {
       for (const [k, v] of Object.entries(state.filter)) if (v && String(r[k]) !== v) return false;
+      if (dateKey && !inRange(typeof dateKey === 'function' ? dateKey(r) : r[dateKey], range)) return false;
       if (state.q) {
         const q = state.q.toLowerCase();
         if (q.startsWith('*')) return String(r.number || '').toLowerCase().endsWith(q.slice(1));
@@ -350,7 +398,7 @@ export function listTable({ columns, rows, filters = [], searchKeys = [], empty:
     document.body.append(a); a.click(); a.remove();
   };
   return h('div', { class: 'list' },
-    (searchKeys.length || filters.length || csvName) ? h('div', { class: 'toolbar' }, h('div', { class: 'search-wrap' }, icon('search', 16), search), selects, h('span', { class: 'grow' }), count,
+    (searchKeys.length || filters.length || csvName || dateKey) ? h('div', { class: 'toolbar' }, h('div', { class: 'search-wrap' }, icon('search', 16), search), period, selects, h('span', { class: 'grow' }), count,
       csvName ? h('button', { class: 'btn ghost sm', onclick: csv }, icon('download', 15), 'Export CSV') : null) : null,
     h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', null, head), body)));
 }

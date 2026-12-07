@@ -1,4 +1,4 @@
-import { h, icon, GET, badge, inr, fdate, ago, num, section, empty, pageHead, listTable, statusLabel } from './lib.js';
+import { h, icon, GET, badge, inr, fdate, ago, num, section, empty, pageHead, listTable, statusLabel, periodPicker, mount, PERIODS } from './lib.js';
 import { S, can, canAny } from './state.js';
 import { donut, STATUS_COLOR } from './charts.js';
 import { budgetCard } from './pages-admin.js';
@@ -34,8 +34,23 @@ function mini(title, rows, cols, href, hint) {
     h('div', { class: 'card-body flush' }, rows.length ? listTable({ columns: cols, rows: rows.slice(0, 6), onRow: (r) => { location.hash = r._href; } }) : h('div', { class: 'empty' }, h('span', { class: 'muted' }, hint || 'Nothing here'))));
 }
 
+// The period narrows the counts, totals and charts; work waiting on someone is always shown in full.
 async function dashboard() {
-  const [d, bud] = await Promise.all([GET('/dashboard'), canAny('po.view_company', 'indent.approve', 'admin.manage') ? GET('/budgets').catch(() => []) : []]);
+  const box = h('div');
+  const show = async (v) => {
+    const [a, b] = v.range;
+    const q = a || b ? '?from=' + a + '&to=' + b : '';
+    box.style.opacity = '0.6';
+    try { mount(box, await dashboardBody(q, v.key, picker)); } finally { box.style.opacity = ''; }
+  };
+  const picker = periodPicker((v) => { show(v).catch(() => {}); }, { remember: 'dashboard', label: 'Show figures for' });
+  await show(picker.value());
+  return box;
+}
+
+async function dashboardBody(q, periodKey, picker) {
+  const label = periodKey ? (PERIODS.find((p) => p[0] === periodKey) || [, ''])[1].toLowerCase() : '';
+  const [d, bud] = await Promise.all([GET('/dashboard' + q), canAny('po.view_company', 'indent.approve', 'admin.manage') ? GET('/budgets').catch(() => []) : []]);
   const w = d.waiting, nWait = w.indents.length + w.pos.length + w.local.length;
   const tag = (rows, base) => rows.map((r) => ({ ...r, _href: base + r.id }));
   const m = d.more, stats = [];
@@ -49,11 +64,12 @@ async function dashboard() {
     add('Awaiting delivery', m.awaiting_delivery, 'package', '#/pos');
   }
   if (d.totals.po_value_open || can('po.create')) add('Live purchase orders', d.totals.open_pos, 'cart', '#/pos', { sub: d.totals.po_value_open ? inr(d.totals.po_value_open) + ' on order' : null });
-  if (can('po.create') || can('po.view_company')) add('Ordered this month', inr(m.po_value_month), 'cart', '#/pos');
+  if (m.period) { add('Indents raised', m.indents_raised, 'file', '#/indents', { sub: label }); if (can('po.create') || can('po.view_company')) add('Orders issued', m.pos_issued, 'send', '#/pos', { sub: label }); }
+  if (can('po.create') || can('po.view_company')) add(m.period ? 'Value ordered' : 'Ordered this month', inr(m.po_value_month), 'cart', '#/pos', { sub: m.period ? label : null });
   if (can('receipt.record')) add('Deliveries to receive', d.store.length, 'package', '#/receipts/new', { alert: d.store.length > 0 });
-  add('Receipts, last 30 days', m.receipts_30d, 'package', '#/receipts', { sub: m.flagged_receipts ? m.flagged_receipts + ' damaged or rejected' : null });
+  add(m.period ? 'Receipts' : 'Receipts, last 30 days', m.receipts_30d, 'package', '#/receipts', { sub: m.flagged_receipts ? m.flagged_receipts + ' damaged or rejected' : null });
   add('Completed indents', m.completed_indents, 'checkc', '#/indents');
-  if (m.local_pending || m.local_spend_30d) add('Local purchases', m.local_pending ? m.local_pending + ' waiting' : inr(m.local_spend_30d), 'bag', '#/local', { sub: m.local_pending ? inr(m.local_spend_30d) + ' in 30 days' : 'in the last 30 days', alert: m.local_pending > 0 && canAny('indent.approve', 'po.approve') });
+  if (m.local_pending || m.local_spend_30d) add('Local purchases', m.local_pending ? m.local_pending + ' waiting' : inr(m.local_spend_30d), 'bag', '#/local', { sub: m.local_pending ? inr(m.local_spend_30d) + (m.period ? ' ' + label : ' in 30 days') : (m.period ? label : 'in the last 30 days'), alert: m.local_pending > 0 && canAny('indent.approve', 'po.approve') });
   if (m.overdue) add('Overdue', m.overdue, 'alert', '#/indents', { alert: true });
 
   const left = [];
@@ -102,6 +118,7 @@ async function dashboard() {
       can('indent.create') ? h('a', { class: 'btn primary', href: '#/indents/new' }, icon('plus', 16), 'New indent') : null,
       can('po.create') ? h('a', { class: 'btn', href: '#/pos/new' }, icon('plus', 16), 'New purchase order') : null),
     (can('indent.create') && !(S.me.site_ids || []).length) ? h('div', { class: 'callout info' }, icon('info'), h('div', null, h('b', null, 'Your account is not linked to a site yet. '), 'An administrator needs to assign your site and reporting line before you can raise indents. They have been notified.')) : null,
+    h('div', { class: 'toolbar period-bar' }, h('span', { class: 'muted small' }, 'Show figures for'), picker),
     h('div', { class: 'stats' }, stats), h('div', { class: 'grid main-side' }, h('div', null, left, recentCard), h('div', null, right)));
 }
 

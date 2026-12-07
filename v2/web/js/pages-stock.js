@@ -11,7 +11,7 @@ async function grnList() {
     listTable({ columns: [{ key: 'number', label: 'GRN', render: (r) => h('a', { class: 'mono', href: '#/receipts/' + r.id }, r.number) }, { key: 'received_at', label: 'Received', render: (r) => fdatetime(r.received_at) },
       { key: 'site', label: 'Site' }, { key: 'po_number', label: 'Against', render: (r) => r.po_number ? h('a', { class: 'mono', href: '#/pos/' + r.po_id }, r.po_number) : h('a', { class: 'mono', href: '#/indents/' + r.indent_id }, r.indent_number || '') },
       { key: 'received_by', label: 'Received by' }, { key: 'flagged', label: 'Condition', render: (r) => r.flagged ? h('span', { class: 'badge danger' }, 'Damaged or rejected') : h('span', { class: 'badge success' }, 'Good'), sortValue: (r) => r.flagged ? 1 : 0 }],
-    rows, searchKeys: ['site', 'po_number', 'indent_number', 'received_by'], csvName: 'receipts', onRow: (r) => { location.hash = '#/receipts/' + r.id; }, emptyMsg: 'No receipts yet', filters: [{ key: 'site', label: 'All sites', options: [...new Set(rows.map((r) => r.site))].map((s) => [s, s]) }] }));
+    rows, searchKeys: ['site', 'po_number', 'indent_number', 'received_by'], csvName: 'receipts', dateKey: 'received_at', dateLabel: 'Received in', onRow: (r) => { location.hash = '#/receipts/' + r.id; }, emptyMsg: 'No receipts yet', filters: [{ key: 'site', label: 'All sites', options: [...new Set(rows.map((r) => r.site))].map((s) => [s, s]) }] }));
 }
 
 async function pickReceivable() {
@@ -98,7 +98,7 @@ async function lpList() {
       can('receipt.record') || can('po.close') ? h('a', { class: 'btn primary', href: '#/local/new' }, icon('plus', 16), 'Record a purchase') : null),
     listTable({ columns: [{ key: 'number', label: 'Number', render: (r) => h('a', { class: 'mono', href: '#/local/' + r.id }, r.number) }, { key: 'bill_date', label: 'Bill date', render: (r) => fdate(r.bill_date) }, { key: 'vendor_name', label: 'Shop' }, { key: 'site', label: 'Site' },
       { key: 'total', label: 'Bill', cls: 'num', render: (r) => inr(r.total) }, { key: 'status', label: 'Status', render: (r) => lpBadge(r.status) }, { key: 'waiting_on_name', label: 'Waiting on', render: (r) => r.waiting_on_name || '' }, { key: 'recorded_by', label: 'Recorded by' }],
-    rows, searchKeys: ['vendor_name', 'site', 'recorded_by', 'bill_no'], csvName: 'local-purchases', onRow: (r) => { location.hash = '#/local/' + r.id; }, emptyMsg: 'No local purchases yet',
+    rows, searchKeys: ['vendor_name', 'site', 'recorded_by', 'bill_no'], csvName: 'local-purchases', dateKey: (r) => r.bill_date || r.created_at, dateLabel: 'Bill date in', onRow: (r) => { location.hash = '#/local/' + r.id; }, emptyMsg: 'No local purchases yet',
     filters: [{ key: 'status', label: 'All statuses', options: Object.entries(LP_STATUS).map(([k, v]) => [k, v[0]]) }] }));
 }
 

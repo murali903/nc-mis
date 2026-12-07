@@ -13,7 +13,7 @@ async function list() {
       columns: indentCols([{ key: 'items', label: 'Items', cls: 'num' }, { key: 'created_at', label: 'Created', render: (r) => fdate(r.created_at) }, { key: 'priority', label: 'Priority', render: (r) => h('span', { class: 'pill ' + (r.priority === 'urgent' ? 'urgent' : '') }, r.priority) },
         { key: 'waiting_on_name', label: 'Waiting on', render: (r) => r.waiting_on_name || (r.status === 'in_procurement' ? r.assigned_to_name : '') || '' },
         { key: 'progress', label: 'Received', render: (r) => r.status === 'draft' ? '' : h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('div', { class: 'progress' }, h('i', { style: 'width:' + r.progress + '%' })), h('span', { class: 'small muted' }, r.progress + '%')), csv: (r) => r.progress + '%' }]),
-      rows, searchKeys: ['site', 'first_item', 'creator', 'purpose', 'waiting_on_name', 'required_date', 'created_at'], csvName: 'indents',
+      rows, searchKeys: ['site', 'first_item', 'creator', 'purpose', 'waiting_on_name', 'required_date', 'created_at'], csvName: 'indents', dateKey: (r) => r.submitted_at || r.created_at, dateLabel: 'Raised in',
       filters: [{ key: 'status', label: 'All statuses', options: STATUS_OPTIONS(['draft', 'pending_approval', 'returned_for_revision', 'rejected', 'approved', 'in_procurement', 'completed']) }, { key: 'site', label: 'All sites', options: sites }],
       onRow: (r) => { location.hash = '#/indents/' + r.id; }, emptyMsg: 'No indents yet', initialSort: null }));
 }

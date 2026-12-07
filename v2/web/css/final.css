@@ -312,3 +312,8 @@ small, .cell-sub, .muted.small { font-size: 12px; }
 .login-card .login-form { padding: 36px 48px; align-content: center; }
 .login { align-items: start; } .login-card { margin: auto; }
 .login-card .login-form .mark { margin-bottom: 18px; }
+/* time period choice on lists and the dashboard */
+.period { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.period-custom { display: inline-flex; align-items: center; gap: 6px; }
+.period input[type=date] { height: 32px; width: auto; padding: 0 8px; }
+.period-bar { border: 1px solid var(--border); border-radius: 3px; margin: 0 0 14px; background: #fcfbfa; }

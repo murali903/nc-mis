@@ -436,8 +436,29 @@ def lp_detail(ctx: Ctx, lp_id: str) -> dict:
 
 
 # --------------------------------------------------------------------------- dashboard and reports
-def dashboard(ctx: Ctx) -> dict:
+def _day(stamp) -> str:
+    """A stored time (UTC) or date as the India calendar day."""
+    if not stamp:
+        return ""
+    s = str(stamp)
+    if len(s) > 10:
+        d = core.to_ist(s)
+        return d.strftime("%Y-%m-%d") if d else s[:10]
+    return s[:10]
+
+
+def dashboard(ctx: Ctx, frm: str = "", to: str = "") -> dict:
+    """frm and to (India days, either may be empty) narrow the counts and totals to a period. The work waiting
+    on someone (approvals, deliveries to receive, overdue) is always shown in full."""
     me = ctx.me
+    frm, to = (frm or "")[:10], (to or "")[:10]
+    period = bool(frm or to)
+
+    def within(stamp) -> bool:
+        if not period:
+            return True
+        d = _day(stamp)
+        return bool(d) and (not frm or d >= frm) and (not to or d <= to)
     indents = list_indents(ctx)
     pos = list_pos(ctx)
     lps = list_lps(ctx)
@@ -452,11 +473,13 @@ def dashboard(ctx: Ctx) -> dict:
                "to_issue": [p for p in pos if p["status"] == "approved"],
                "awaiting_delivery": [p for p in pos if p["status"] in ("issued", "partially_fulfilled")]}
     store = receivable(ctx) if me.can(model.RECEIPT_RECORD) else []
+    p_ind = [i for i in indents if within(i["submitted_at"] or i["created_at"])]
+    p_pos = [p for p in pos if within(p["issued_at"] or p["created_at"])]
     status_counts = {}
-    for i in indents:
+    for i in p_ind:
         status_counts[i["status"]] = status_counts.get(i["status"], 0) + 1
     po_counts = {}
-    for p in pos:
+    for p in p_pos:
         po_counts[p["status"]] = po_counts.get(p["status"], 0) + 1
     ids = [i["id"] for i in indents[:60]]
     recent = []
@@ -471,17 +494,22 @@ def dashboard(ctx: Ctx) -> dict:
     month_ago = (core.ist() - _dt.timedelta(days=30)).strftime("%Y-%m-%d")
     grns = list_grns(ctx)
     live_po = [p for p in pos if p["status"] not in ("draft", "cancelled")]
-    more = {"completed_indents": sum(1 for i in indents if i["status"] == "completed"),
+    in_month = (lambda s: within(s)) if period else (lambda s: (s or "")[:7] == month)
+    in_30 = (lambda s: within(s)) if period else (lambda s: _day(s) >= month_ago)
+    more = {"period": period,
+            "completed_indents": sum(1 for i in p_ind if i["status"] == "completed"),
+            "indents_raised": len([i for i in p_ind if i["status"] != "draft"]),
+            "pos_issued": sum(1 for p in p_pos if p["issued_at"] and p["status"] in COMMITTED),
             "my_drafts": sum(1 for i in indents if i["created_by"] == me.id and i["status"] == "draft"),
             "returned": sum(1 for i in indents if i["created_by"] == me.id and i["status"] in ("returned_for_revision", "rejected")),
             "overdue": sum(1 for i in indents if i["overdue"]) + sum(1 for p in pos if p["overdue"]),
             "to_issue": sum(1 for p in pos if p["status"] == "approved"),
             "awaiting_delivery": sum(1 for p in pos if p["status"] in ("issued", "partially_fulfilled")),
-            "po_value_month": sum(p["total"] or 0 for p in live_po if p["status"] in COMMITTED and (p["issued_at"] or "")[:7] == month),
-            "receipts_30d": sum(1 for g in grns if (g["received_at"] or "")[:10] >= month_ago),
-            "flagged_receipts": sum(1 for g in grns if g["flagged"]),
+            "po_value_month": sum(p["total"] or 0 for p in live_po if p["status"] in COMMITTED and p["issued_at"] and in_month(_day(p["issued_at"]) if period else p["issued_at"])),
+            "receipts_30d": sum(1 for g in grns if not g.get("reversed_at") and in_30(g["received_at"])),
+            "flagged_receipts": sum(1 for g in grns if g["flagged"] and not g.get("reversed_at") and (not period or within(g["received_at"]))),
             "local_pending": sum(1 for x in lps if x["status"] == "pending_approval"),
-            "local_spend_30d": sum(x["total"] or 0 for x in lps if x["status"] != "rejected" and (x["bill_date"] or x["created_at"] or "")[:10] >= month_ago),
+            "local_spend_30d": sum(x["total"] or 0 for x in lps if x["status"] != "rejected" and in_30(x["bill_date"] or x["created_at"])),
             "vendors": db.row(ctx.conn, "SELECT COUNT(*) n FROM vendors WHERE company_id=? AND active=1", (ctx.company_id,))["n"],
             "urgent": sum(1 for i in indents if i["priority"] == "urgent" and i["status"] not in ("completed", "rejected", "draft"))}
     return {"waiting": waiting, "mine": mine, "buy": buy, "more": more, "store": store, "indent_counts": status_counts, "po_counts": po_counts, "recent": recent,
