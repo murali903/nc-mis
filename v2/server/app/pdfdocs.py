@@ -166,6 +166,14 @@ def office_lines(co: dict, o: dict) -> list[str]:
     return out
 
 
+def gst_kind(office: dict | None, vendor: dict | None) -> str:
+    """Same state for the issuing office and the vendor: CGST and SGST. Different states: IGST. Unknown: plain GST."""
+    a, b = ((office or {}).get("gstin") or "")[:2], ((vendor or {}).get("gstin") or "")[:2]
+    if len(a) == 2 and len(b) == 2 and a.isdigit() and b.isdigit():
+        return "intra" if a == b else "inter"
+    return "unknown"
+
+
 def _po_header(co: dict, o: dict) -> Table:
     """Letterhead of the office the PO is issued from, with that state's GSTIN."""
     logo = Image(str(LOGO), width=16 * mm, height=16 * mm, kind="proportional") if LOGO.exists() else ""
@@ -318,7 +326,13 @@ def po_pdf(ctx: Ctx, po_id: str) -> tuple[bytes, str]:
         rows.append([str(i), x["description"], x["unit"], num(q), inr(r), num(g) + "%", inr(amt)])
     cw = [9 * mm, 64 * mm, 15 * mm, 20 * mm, 24 * mm, 16 * mm, W - 148 * mm]
     story.append(_table([("Sr", False), ("Description", False), ("Unit", False), ("Qty", True), ("Rate (Rs.)", True), ("GST", True), ("Amount (Rs.)", True)], rows, cw))
-    tot = Table([[P("Sub total", "body"), P(inr(sub), "body")], [P("GST", "body"), P(inr(gst_total), "body")], [P("Total (Rs.)", "bold"), P(inr(sub + gst_total), "bold")]], colWidths=[W - 40 * mm, 40 * mm])
+    kind = gst_kind(p["issuing_office"], v)
+    if kind == "intra":
+        half = (gst_total / 2).quantize(Decimal("0.01"))
+        tax_rows = [[P("CGST", "body"), P(inr(half), "body")], [P("SGST", "body"), P(inr(gst_total - half), "body")]]
+    else:
+        tax_rows = [[P("IGST" if kind == "inter" else "GST", "body"), P(inr(gst_total), "body")]]
+    tot = Table([[P("Sub total", "body"), P(inr(sub), "body")]] + tax_rows + [[P("Total (Rs.)", "bold"), P(inr(sub + gst_total), "bold")]], colWidths=[W - 40 * mm, 40 * mm])
     tot.setStyle(TableStyle([("ALIGN", (1, 0), (1, -1), "RIGHT"), ("LINEABOVE", (0, 2), (-1, 2), 0.8, INK), ("BOX", (0, 0), (-1, -1), 0.5, LINE), ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
     story += [tot, Spacer(1, 3 * mm), P("Amount in words: " + rupees_in_words(sub + gst_total), "bold"), Spacer(1, 4 * mm)]
     terms = [("Payment", p["terms"].get("payment")), ("Delivery", p["terms"].get("delivery")), ("Freight", p["terms"].get("freight")), ("Warranty", p["terms"].get("warranty")), ("Other", p["terms"].get("notes")), ("Remarks", p["remarks"])]

@@ -103,7 +103,7 @@ def _ticket_ctx(conn, ticket: str, path: str) -> Ctx:
     conn.execute("DELETE FROM request_keys WHERE key=?", ("ticket:" + ticket,))
     if hasattr(conn, "commit"):
         conn.commit()
-    if _dt.datetime.utcnow() - at > _dt.timedelta(minutes=2):
+    if _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None) - at > _dt.timedelta(minutes=2):
         raise Forbidden("This link has expired. Open the document again.")
     return core.make_ctx(conn, r["member_id"])
 

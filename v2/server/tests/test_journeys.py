@@ -537,6 +537,31 @@ class Journey(unittest.TestCase):
         self.refused("proc", "PUT", "/pos/" + p["id"], json=dict(body, office_id=offices["HYD"]["id"]))
         self.assertEqual(self.call("proc", "GET", "/pdf/po/" + p["id"]).status_code, 200)
 
+    def test_26_review_fixes(self):
+        from app import pdfdocs
+        self.assertEqual(pdfdocs.gst_kind({"gstin": "36AAA"}, {"gstin": "36BBB"}), "intra")
+        self.assertEqual(pdfdocs.gst_kind({"gstin": "37AAA"}, {"gstin": "36BBB"}), "inter")
+        self.assertEqual(pdfdocs.gst_kind({"gstin": "37AAA"}, {}), "unknown")
+        # a reversed receipt no longer blocks an amendment
+        i = self.approved_indent(items=[{"description": "ZZ review", "unit": "no", "quantity": 4}])
+        p = self.call("proc", "POST", "/pos/%s/issue" % self.po("proc", i, qty=4, rate=100)["id"]).json()
+        g = self.call("store1", "POST", "/receipts", json={"po_id": p["id"], "remarks": "x", "lines": [{"po_item_id": p["items"][0]["id"], "quantity": 4}]}).json()
+        self.call("proc", "POST", "/receipts/%s/reverse" % g["id"], json={"remarks": "wrong PO"})
+        self.assertEqual(self.call("proc", "POST", "/pos/%s/amend" % p["id"], json={"remarks": "rate change"}).json()["status"], "draft")
+        # an approved, not yet issued PO can be cancelled by its raiser, with a reason
+        i = self.approved_indent(items=[{"description": "TMT steel", "unit": "kg", "quantity": 3000}])
+        p = self.call("proc", "POST", "/pos/%s/submit" % self.po("proc", i, qty=3000, rate=64)["id"]).json()
+        self.call("md", "POST", "/pos/%s/approve" % p["id"], json={"remarks": "ok"})
+        self.assertIn("cancel", self.call("proc", "GET", "/pos/" + p["id"]).json()["actions"])
+        self.refused("proc", "POST", "/pos/%s/cancel" % p["id"], "why", json={"remarks": ""})
+        self.assertEqual(self.call("proc", "POST", "/pos/%s/cancel" % p["id"], json={"remarks": "vendor withdrew"}).json()["status"], "cancelled")
+        # someone with history cannot be deleted
+        o = {x["email"]: x for x in self.call("admin", "GET", "/org").json()["people"]}
+        self.refused("admin", "DELETE", "/admin/users/" + o["store1@navyacon.com"]["id"], "deactivate")
+        # bad shapes are refused, not crashed on
+        self.refused("site1", "POST", "/indents", "expected form", json={"site_id": self.site("GCB"), "items": "cement"})
+        self.refused("site1", "POST", "/login", json={"email": -1, "password": []})
+
     def test_23_ticket_and_retry(self):
         self.assertEqual(self.c.get("/api/lookups?token=" + self.as_("md")["Authorization"][7:]).status_code, 403)
         i = self.indent(items=[{"description": "ZZ ticket", "unit": "no", "quantity": 1}])

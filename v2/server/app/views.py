@@ -248,7 +248,7 @@ def po_actions(ctx: Ctx, p: dict) -> list[str]:
             a.append("take_over")
     if st == "issued" and po_svc.can_amend(ctx, p) and not po_svc.received_anything(conn, p["id"]):
         a.append("amend")
-    if st in ("issued", "approved") and (owner or me.can(model.PO_CLOSE)):
+    if st == "approved" and owner:
         a.append("cancel")
     if st in ("issued", "partially_fulfilled") and me.can(model.RECEIPT_RECORD) and p["site_id"] in me.site_ids:
         a.append("receive")
@@ -334,7 +334,7 @@ def grn_detail(ctx: Ctx, grn_id: str) -> dict:
     out["items"] = db.rows(ctx.conn, "SELECT description, unit, quantity, condition, note FROM grn_items WHERE grn_id=?", (grn_id,))
     out["documents"] = documents(ctx, "grn", grn_id)
     po = db.row(ctx.conn, "SELECT status FROM pos WHERE id=?", (g["po_id"],)) if g["po_id"] else None
-    out["actions"] = ["reverse"] if (ctx.me.can(model.PO_CLOSE) and po and not g.get("reversed_at") and po["status"] not in ("closed", "cancelled")) else []
+    out["actions"] = ["reverse"] if (ctx.me.can(model.PO_CLOSE) and not g.get("reversed_at") and (not po or po["status"] not in ("closed", "cancelled"))) else []
     return out
 
 

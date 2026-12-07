@@ -7,7 +7,7 @@ import json
 from decimal import Decimal
 
 from . import db
-from .core import (Ctx, Forbidden, NotFound, add_involved, clean, emit, get_or_404, json_list, log,
+from .core import (rows_in, text, Ctx, Forbidden, NotFound, add_involved, clean, emit, get_or_404, json_list, log,
                    members_with, need, next_number, notify, now, num, parse_date, qty3, req, today)
 from .domain import approvals, model
 from .domain.hierarchy import is_above
@@ -47,8 +47,8 @@ MAX_QTY = Decimal("1000000")
 
 def _items_in(raw, strict: bool) -> list[dict]:
     out = []
-    for it in raw or []:
-        desc, unit = clean(it.get("description")), clean(it.get("unit"))
+    for it in rows_in(raw):
+        desc, unit = text(it.get("description"), "An item description", 300), text(it.get("unit"), "A unit", 30)
         n = len(out) + 1
         q = qty3(it.get("quantity"), "Item %d: quantity" % n)
         if not desc and not unit and q == 0:
@@ -127,11 +127,12 @@ def save_draft(ctx: Ctx, data: dict, indent_id: str | None = None) -> dict:
         from .pos import check_version
         check_version(ind, data, "indent")
         before = items(conn, indent_id)
-        if data.get("site_id") and data["site_id"] != ind["site_id"]:
-            _check_site(ctx, data["site_id"])
-            conn.execute("UPDATE indents SET site_id=? WHERE id=?", (data["site_id"], indent_id))
+        new_site = clean(data.get("site_id"))
+        if new_site and new_site != ind["site_id"]:
+            _check_site(ctx, new_site)
+            conn.execute("UPDATE indents SET site_id=? WHERE id=?", (new_site, indent_id))
         conn.execute("UPDATE indents SET required_date=?, purpose=?, priority=?, updated_at=? WHERE id=?",
-                     (req_date, clean(data.get("purpose")) or None, priority, now(), indent_id))
+                     (req_date, text(data.get("purpose"), "The purpose", 1000) or None, priority, now(), indent_id))
         if ind["status"] != "draft":
             ch = _changes(before, its)
             log(conn, "indent", indent_id, ctx.id, "Revised", ("Changes: " + "; ".join(ch)) if ch else "No change to the items")
@@ -371,11 +372,11 @@ def dispatch(ctx: Ctx, indent_id: str, lines: list[dict], remarks: str, source: 
     if not clean(remarks):
         raise RuleError("Notes are required (what was sent)")
     moved = 0
-    for ln in lines or []:
+    for ln in rows_in(lines, "lines"):
         q = qty3(ln.get("quantity"))
         if q == 0:
             continue
-        item = db.row(conn, "SELECT * FROM indent_items WHERE id=? AND indent_id=?", (ln.get("item_id"), indent_id))
+        item = db.row(conn, "SELECT * FROM indent_items WHERE id=? AND indent_id=?", (clean(ln.get("item_id")), indent_id))
         if not item:
             raise RuleError("Unknown item on this indent")
         if q < 0:

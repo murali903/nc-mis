@@ -6,7 +6,7 @@ from decimal import Decimal
 from . import db, indents
 import json
 
-from .core import (inr, Ctx, Forbidden, add_involved, clean, emit, get_or_404, json_list, log, money2, need, next_lp_number, next_number,
+from .core import (rows_in, ids_in, text, inr, Ctx, Forbidden, add_involved, clean, emit, get_or_404, json_list, log, money2, need, next_lp_number, next_number,
                    notify, now, num, parse_date, qty3, req, setting, today)
 from .domain import approvals, model
 from .domain.hierarchy import chain_above, is_above
@@ -44,7 +44,7 @@ def receive(ctx: Ctx, data: dict) -> dict:
 
     remarks = clean(data.get("remarks"))
     photos = []
-    for pid in data.get("photo_ids") or []:
+    for pid in ids_in(data.get("photo_ids"), "photos"):
         d = db.row(conn, "SELECT * FROM documents WHERE id=? AND company_id=? AND uploaded_by=?", (pid, ctx.company_id, ctx.id))
         if not d:
             raise RuleError("A photo could not be found: upload it again")
@@ -53,7 +53,7 @@ def receive(ctx: Ctx, data: dict) -> dict:
         raise RuleError("Attach a photo of the material or write remarks: one of the two is required")
 
     lines, flagged = [], False
-    for ln in data.get("lines") or []:
+    for ln in rows_in(data.get("lines"), "lines"):
         q = qty3(ln.get("quantity"), "Quantity received")
         if q == 0:
             continue
@@ -180,8 +180,8 @@ def record_local(ctx: Ctx, data: dict) -> dict:
     if bill_date > today():
         raise RuleError("The bill date cannot be in the future")
     its = []
-    for n, it in enumerate(data.get("items") or [], 1):
-        desc = clean(it.get("description"))
+    for n, it in enumerate(rows_in(data.get("items")), 1):
+        desc = text(it.get("description"), "An item description", 300)
         q, amt = qty3(it.get("quantity"), "Item %d: quantity" % n), money2(it.get("amount"), "Item %d: amount" % n)
         if not desc and q == 0 and amt == 0:
             continue
@@ -196,7 +196,7 @@ def record_local(ctx: Ctx, data: dict) -> dict:
     limit = num(setting(conn, ctx.company_id, "local_purchase_limit", "10000"))
     if total > limit:
         raise RuleError("A local purchase is limited to Rs. %s. This bill is Rs. %s: raise an indent instead." % (inr(limit), inr(total)))
-    docs = [db.row(conn, "SELECT * FROM documents WHERE id=? AND company_id=? AND uploaded_by=?", (d, ctx.company_id, ctx.id)) for d in data.get("document_ids") or []]
+    docs = [db.row(conn, "SELECT * FROM documents WHERE id=? AND company_id=? AND uploaded_by=?", (d, ctx.company_id, ctx.id)) for d in ids_in(data.get("document_ids"), "files")]
     if not docs or not all(docs):
         raise RuleError("Attach the bill (a photo or PDF)")
     approver = _lp_approver(ctx, site_id)

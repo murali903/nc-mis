@@ -11,12 +11,13 @@ from .domain.model import RuleError
 
 USERNAME = re.compile(r"^[a-z0-9][a-z0-9._-]{2,29}$")
 _FAILS: dict[str, list[float]] = {}
-MAX_FAILS, WINDOW = 6, 600  # six wrong passwords in ten minutes pauses sign-in for that account
+MAX_FAILS, WINDOW = 6, 600  # six wrong passwords in ten minutes from one address pauses sign-in from there
+MAX_FAILS_ACCOUNT = 30      # thirty from anywhere pauses that account, so trying many addresses does not help a guesser
 
 
 def email_ok(email: str) -> str:
     e = clean(email).lower()
-    if "@" not in e or "." not in e.split("@")[-1] or " " in e:
+    if len(e) > 200 or e.count("@") != 1 or not e.split("@")[0] or "." not in e.split("@")[-1] or e.endswith(".") or " " in e:
         raise RuleError("Enter a valid email address")
     return e
 
@@ -35,7 +36,9 @@ def username_ok(u, member_id: str | None = None, conn=None) -> str | None:
 
 
 def password_ok(p: str) -> str:
-    p = p or ""
+    p = p if isinstance(p, str) else ""
+    if len(p) > 200:
+        raise RuleError("The password is too long")
     if len(p) < 8:
         raise RuleError("The password must be at least 8 characters")
     if not (re.search(r"[A-Za-z]", p) and re.search(r"\d", p)):
@@ -43,11 +46,11 @@ def password_ok(p: str) -> str:
     return p
 
 
-def _throttle(key: str) -> None:
+def _throttle(key: str, limit: int = MAX_FAILS) -> None:
     now = time.time()
     hits = [t for t in _FAILS.get(key, []) if now - t < WINDOW]
     _FAILS[key] = hits
-    if len(hits) >= MAX_FAILS:
+    if len(hits) >= limit:
         raise Forbidden("Too many unsuccessful attempts. Please wait a few minutes and try again.")
 
 
@@ -61,11 +64,14 @@ def find_by_identifier(conn, identifier: str):
 def login(conn, identifier: str, password: str, addr: str = "") -> str:
     import secrets
     # Throttled per account and address, so someone who knows an email cannot lock that person out from elsewhere.
-    key = clean(identifier).lower() + "|" + (addr or "")
+    who = clean(identifier).lower()
+    key = who + "|" + (addr or "")
     _throttle(key)
+    _throttle("*" + who, MAX_FAILS_ACCOUNT)
     r = find_by_identifier(conn, identifier)
-    if not r or not check_password(password or "", r["password_hash"]):
+    if not r or not check_password(password if isinstance(password, str) else "", r["password_hash"]):
         _FAILS.setdefault(key, []).append(time.time())
+        _FAILS.setdefault("*" + who, []).append(time.time())
         raise RuleError("The email or username, or the password, is not correct")
     _FAILS.pop(key, None)
     if r["signup_pending"]:

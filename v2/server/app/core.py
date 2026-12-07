@@ -276,7 +276,40 @@ def members_with(ctx: Ctx, permission: str) -> list:
 
 
 def clean(s) -> str:
-    return (s or "").strip()
+    """Text from a form, trimmed. Numbers are taken as their text; lists and objects are not text and count as empty."""
+    if s is None or isinstance(s, (list, dict, tuple, set)):
+        return ""
+    if isinstance(s, bool):
+        return ""
+    return str(s).strip()
+
+
+def rows_in(raw, label: str = "items", limit: int = 200) -> list[dict]:
+    """A list of lines from a form. Anything else is refused with a message instead of failing."""
+    if raw in (None, ""):
+        return []
+    if not isinstance(raw, list) or not all(isinstance(x, dict) for x in raw):
+        raise RuleError("The %s were not sent in the expected form. Reload the page and try again." % label)
+    if len(raw) > limit:
+        raise RuleError("At most %d %s at a time" % (limit, label))
+    return raw
+
+
+def ids_in(raw, label: str = "records") -> list[str]:
+    """A list of record ids from a form."""
+    if raw in (None, ""):
+        return []
+    if not isinstance(raw, list) or not all(isinstance(x, (str, int)) for x in raw):
+        raise RuleError("The %s were not sent in the expected form. Reload the page and try again." % label)
+    return [str(x) for x in raw][:500]
+
+
+def text(s, label: str, limit: int = 500) -> str:
+    """Trimmed text no longer than the limit."""
+    v = clean(s)
+    if len(v) > limit:
+        raise RuleError("%s is too long (at most %d characters)" % (label, limit))
+    return v
 
 
 def req(s, label: str) -> str:

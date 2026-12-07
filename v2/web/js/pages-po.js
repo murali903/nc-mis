@@ -208,6 +208,14 @@ function whatsapp(p) {
 }
 
 // ---------------------------------------------------------------- printed order
+// Same state for our issuing office and the vendor: CGST and SGST. Different states: IGST.
+function taxRows(o, v, tot) {
+  const a = (o.gstin || '').slice(0, 2), b = (v.gstin || '').slice(0, 2);
+  if (!/^\d\d$/.test(a) || !/^\d\d$/.test(b)) return [['GST', tot]];
+  if (a !== b) return [['IGST', tot]];
+  const half = Math.round(tot * 50) / 100;
+  return [['CGST', half], ['SGST', tot - half]];
+}
 async function printView({ id }) {
   const p = await GET('/pos/' + id);
   if (p.status === 'draft') throw new Error('A draft has no printed form yet');
@@ -229,7 +237,7 @@ async function printView({ id }) {
       h('div', { class: 'box', style: 'margin-bottom:12px' }, h('h5', null, 'Vendor'), h('div', null, h('b', null, p.vendor)), h('div', null, v.address || ''), h('div', null, [v.gstin ? 'GSTIN ' + v.gstin : '', v.phone ? 'Phone ' + v.phone : ''].filter(Boolean).join(' · '))),
       h('table', null, h('thead', null, h('tr', null, ['Sr', 'Description', 'Unit', 'Qty', 'Rate', 'GST %', 'Amount'].map((t, k) => h('th', { class: k >= 3 ? 'n' : '' }, t)))),
         h('tbody', null, p.items.map((x, k) => h('tr', null, h('td', null, k + 1), h('td', null, x.description), h('td', null, x.unit), h('td', { class: 'n' }, num(x.quantity)), h('td', { class: 'n' }, num(x.rate)), h('td', { class: 'n' }, num(x.gst_pct)), h('td', { class: 'n' }, num(sub(x).toFixed(2))))),
-          h('tr', null, h('td', { colspan: 6, class: 'n' }, 'Sub total'), h('td', { class: 'n' }, inr(p.subtotal).replace('Rs. ', ''))), h('tr', null, h('td', { colspan: 6, class: 'n' }, 'GST'), h('td', { class: 'n' }, gstTot.toLocaleString('en-IN', { minimumFractionDigits: 2 }))),
+          h('tr', null, h('td', { colspan: 6, class: 'n' }, 'Sub total'), h('td', { class: 'n' }, inr(p.subtotal).replace('Rs. ', ''))), ...taxRows(o, v, gstTot).map(([l, a]) => h('tr', null, h('td', { colspan: 6, class: 'n' }, l), h('td', { class: 'n' }, a.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })))),
           h('tr', null, h('td', { colspan: 6, class: 'n' }, h('b', null, 'Total')), h('td', { class: 'n' }, h('b', null, inr(p.total).replace('Rs. ', '')))))),
       h('p', null, h('b', null, 'Amount in words: '), words(p.total)),
       h('div', { class: 'box' }, h('h5', null, 'Terms and conditions'), T('payment', 'Payment'), T('delivery', 'Delivery'), T('freight', 'Freight'), T('warranty', 'Warranty'), T('notes', 'Other'), p.remarks ? h('div', null, h('b', null, 'Remarks: '), p.remarks) : null),

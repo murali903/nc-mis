@@ -44,7 +44,8 @@ def _tell_top(ctx: Ctx, text: str, link: str = "#/admin/people") -> None:
 # --------------------------------------------------------------------------- people
 def _apply_sites(conn, member_id: str, company_id: str, site_ids) -> None:
     conn.execute("DELETE FROM member_sites WHERE member_id=?", (member_id,))
-    for sid in site_ids or []:
+    from .core import ids_in
+    for sid in ids_in(site_ids, "sites"):
         get_or_404(conn, "sites", sid, company_id, "Site")
         conn.execute("INSERT OR IGNORE INTO member_sites(member_id, site_id) VALUES (?,?)", (member_id, sid))
 
@@ -211,7 +212,12 @@ def delete_user(ctx: Ctx, mid: str) -> dict:
     for sql in ("SELECT COUNT(*) FROM indents WHERE created_by=? OR assigned_to=? OR waiting_on=?",
                 "SELECT COUNT(*) FROM pos WHERE created_by=? OR approved_by=? OR waiting_on=?",
                 "SELECT COUNT(*) FROM timeline WHERE actor_id=? OR actor_id=? OR actor_id=?",
-                "SELECT COUNT(*) FROM members WHERE reports_to=? OR reports_to=? OR reports_to=?"):
+                "SELECT COUNT(*) FROM members WHERE reports_to=? OR reports_to=? OR reports_to=?",
+                "SELECT COUNT(*) FROM grns WHERE received_by=? OR reversed_by=? OR received_by=?",
+                "SELECT COUNT(*) FROM local_purchases WHERE recorded_by=? OR waiting_on=? OR decided_by=?",
+                "SELECT COUNT(*) FROM documents WHERE uploaded_by=? OR uploaded_by=? OR uploaded_by=?",
+                "SELECT COUNT(*) FROM comments WHERE author_id=? OR author_id=? OR author_id=?",
+                "SELECT COUNT(*) FROM events WHERE actor_id IN (?,?,?) AND type NOT LIKE 'admin.%'"):
         used += conn.execute(sql, (mid, mid, mid)).fetchone()[0]
     if used:
         raise RuleError("%s has records or people under them, so they cannot be removed. Deactivate them instead." % m["name"])
@@ -306,7 +312,8 @@ def save_company(ctx: Ctx, data: dict) -> dict:
 def save_role(ctx: Ctx, key: str, data: dict) -> dict:
     _admin(ctx)
     r = db.row(ctx.conn, "SELECT * FROM roles WHERE company_id=? AND key=?", (ctx.company_id, key))
-    perms = sorted(set(data.get("permissions") or []))
+    from .core import ids_in
+    perms = sorted(set(ids_in(data.get("permissions"), "permissions")))
     bad = [p for p in perms if p not in model.ALL_PERMISSIONS]
     if bad:
         raise RuleError("Unknown permission: %s" % bad[0])

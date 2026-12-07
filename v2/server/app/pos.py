@@ -6,7 +6,7 @@ import json
 from decimal import Decimal
 
 from . import db, indents
-from .core import (inr, Ctx, Forbidden, add_involved, clean, emit, get_or_404, json_list, log, money2, need, next_number,
+from .core import (rows_in, text, inr, Ctx, Forbidden, add_involved, clean, emit, get_or_404, json_list, log, money2, need, next_number,
                    notify, now, num, qty3, req, today)
 from .domain import approvals, model
 from .domain.hierarchy import chain_above, is_above
@@ -136,8 +136,8 @@ def save_draft(ctx: Ctx, data: dict, po_id: str | None = None) -> dict:
         if not v or not v["active"]:
             raise RuleError("Choose an active vendor")
     lines = []
-    for n, it in enumerate(data.get("items") or [], 1):
-        desc, unit = clean(it.get("description")), clean(it.get("unit"))
+    for n, it in enumerate(rows_in(data.get("items")), 1):
+        desc, unit = text(it.get("description"), "An item description", 300), text(it.get("unit"), "A unit", 30)
         q, rate = qty3(it.get("quantity"), "Item %d: quantity" % n), money2(it.get("rate"), "Item %d: rate" % n)
         gst = num(it.get("gst_pct"), "Item %d: GST" % n) if it.get("gst_pct") not in (None, "") else Decimal(18)
         if not desc and q == 0:
@@ -222,6 +222,9 @@ def check_ready(conn, po: dict) -> list[dict]:
     if due < today():
         raise RuleError("The delivery date %s is in the past" % due.strftime("%d %b %Y"))
     _check_site_active(conn, po["site_id"])
+    o = db.row(conn, "SELECT name, active FROM offices WHERE id=?", (po["office_id"],))
+    if not o or not o["active"]:
+        raise RuleError("The %s office is not active: choose another office to issue from" % (o["name"] if o else "issuing"))
     if not clean(po["remarks"]):
         raise RuleError("Remarks are required")
     for n, it in enumerate(its, 1):
@@ -426,7 +429,7 @@ def issue(ctx: Ctx, po_id: str) -> dict:
 
 
 def received_anything(conn, po_id: str) -> bool:
-    return conn.execute("SELECT COUNT(*) FROM grns WHERE po_id=?", (po_id,)).fetchone()[0] > 0
+    return conn.execute("SELECT COUNT(*) FROM grns WHERE po_id=? AND reversed_at IS NULL", (po_id,)).fetchone()[0] > 0
 
 
 def can_amend(ctx: Ctx, po: dict) -> bool:
@@ -446,22 +449,22 @@ def amend(ctx: Ctx, po_id: str, remarks: str) -> dict:
     reapprove = 1 if po["approved_by"] else 0
     ctx.conn.execute("UPDATE pos SET status='draft', waiting_on=NULL, needs_reapproval=?, amend_count=amend_count+1, updated_at=? WHERE id=?", (reapprove, now(), po_id))
     log(ctx.conn, "po", po_id, ctx.id, "Reopened for amendment", clean(remarks))
-    text = "PO %s was taken back for amendment by %s: %s. Hold the delivery until it is re-issued." % (po["number"], ctx.me.name, clean(remarks))
-    notify(ctx.conn, _site_people(ctx, po) + _managers(ctx) + [po["created_by"], po["approved_by"]], text, "#/pos/" + po_id, skip=ctx.id)
+    message = "PO %s was taken back for amendment by %s: %s. Hold the delivery until it is re-issued." % (po["number"], ctx.me.name, clean(remarks))
+    notify(ctx.conn, _site_people(ctx, po) + _managers(ctx) + [po["created_by"], po["approved_by"]], message, "#/pos/" + po_id, skip=ctx.id)
     return load(ctx, po_id)
 
 
 def cancel(ctx: Ctx, po_id: str, remarks: str) -> dict:
     need(ctx, model.PO_CREATE, "cancel purchase orders")
     po = load(ctx, po_id)
-    if po["status"] != "draft":
-        raise RuleError("Only a draft purchase order can be cancelled")
+    if po["status"] not in ("draft", "approved"):
+        raise RuleError("Only a draft or an approved (not yet issued) purchase order can be cancelled. An issued one is amended first, or closed.")
     _own(ctx, po)
     if po["issued_at"] and not ctx.me.can(model.PO_CLOSE):
         raise Forbidden("This purchase order was issued to the vendor: only the procurement manager can cancel it")
     if not clean(remarks):
         raise RuleError("Say why the purchase order is being cancelled")
-    ctx.conn.execute("UPDATE pos SET status='cancelled', needs_reapproval=0, updated_at=? WHERE id=?", (now(), po_id))
+    ctx.conn.execute("UPDATE pos SET status='cancelled', waiting_on=NULL, needs_reapproval=0, updated_at=? WHERE id=?", (now(), po_id))
     log(ctx.conn, "po", po_id, ctx.id, "Cancelled", clean(remarks))
     if po["number"]:
         people = [po["created_by"], po["approved_by"]] + json_list(po["involved"]) + _managers(ctx) + (_site_people(ctx, po) if po["issued_at"] else [])
