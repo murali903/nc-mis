@@ -82,9 +82,8 @@ def _admins(conn, company_id: str) -> list[str]:
 
 
 def signup(conn, data: dict) -> dict:
-    """Creates an account and signs it in. New accounts get the least-privileged role and no sites;
-    an administrator widens that later from the People page."""
-    import secrets
+    """Creates an account request. It cannot sign in until an administrator approves it. New accounts get the
+    least-privileged role and no sites; the administrator sets the role, reporting line and sites on approval."""
     name = clean(data.get("name"))
     if len(name) < 2:
         raise RuleError("Enter your full name")
@@ -98,12 +97,10 @@ def signup(conn, data: dict) -> dict:
     company = db.row(conn, "SELECT id FROM companies ORDER BY code LIMIT 1")
     role = db.row(conn, "SELECT key FROM roles WHERE company_id=? ORDER BY CASE WHEN key='site_engineer' THEN 0 ELSE 1 END, key LIMIT 1", (company["id"],))
     mid = db.new_id()
-    conn.execute("INSERT INTO members(id, company_id, name, email, phone, password_hash, role_key, active, signup_pending, username) VALUES (?,?,?,?,?,?,?,1,0,?)",
+    conn.execute("INSERT INTO members(id, company_id, name, email, phone, password_hash, role_key, active, signup_pending, username) VALUES (?,?,?,?,?,?,?,0,1,?)",
                  (mid, company["id"], name, email, clean(data.get("phone")) or None, hash_password(password), role["key"], username))
-    notify(conn, _admins(conn, company["id"]), "%s created an account. Set their role, reporting line and sites." % name, "#/admin/people")
-    token = secrets.token_urlsafe(32)
-    conn.execute("INSERT INTO sessions(token, member_id) VALUES (?,?)", (token, mid))
-    return {"token": token, "user_id": mid}
+    notify(conn, _admins(conn, company["id"]), "%s asked for an account. Review the request, set their role, reporting line and sites, and approve it." % name, "#/admin/people")
+    return {"pending": True, "user_id": mid}
 
 
 def request_reset(conn, identifier: str) -> dict:

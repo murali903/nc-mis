@@ -168,8 +168,8 @@ def signup(data: dict = Body(...)):
     conn = db.connect()
     try:
         with db.tx(conn):
-            r = accounts.signup(conn, data)
-            return {"token": r["token"], "user": _me(core.ctx_for_token(conn, r["token"]))}
+            accounts.signup(conn, data)
+            return {"pending": True, "message": "Your account request has been sent. You can sign in once an administrator approves it."}
     finally:
         conn.close()
 

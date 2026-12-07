@@ -429,15 +429,21 @@ class Journey(unittest.TestCase):
     # -- accounts
     def test_16_accounts(self):
         pw = "Newpass123"
-        # sign up creates a working account straight away, with the least-privileged role and no sites
+        # sign up makes a request: no sign-in until an administrator approves it
         r = self.c.post("/api/signup", json={"name": "Ravi Kumar", "email": "ravi@navyacon.com", "username": "ravi.k", "password": pw, "confirm": pw})
         self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual(r.json()["user"]["role"], "site_engineer"); self.assertEqual(r.json()["user"]["site_ids"], [])
+        self.assertTrue(r.json()["pending"]); self.assertNotIn("token", r.json())
+        blocked = self.c.post("/api/login", json={"identifier": "ravi.k", "password": pw})
+        self.assertEqual(blocked.status_code, 403); self.assertIn("waiting for approval", blocked.json()["detail"])
         self.assertEqual(self.c.post("/api/signup", json={"name": "Dup", "email": "RAVI@navyacon.com", "password": pw}).status_code, 400)
         self.assertEqual(self.c.post("/api/signup", json={"name": "Weak", "email": "w@navyacon.com", "password": "short"}).status_code, 400)
         people = self.call("admin", "GET", "/org").json()["people"]
         p = next(x for x in people if x["email"] == "ravi@navyacon.com")
-        self.assertTrue(any("created an account" in n["text"] for n in self.call("admin", "GET", "/notifications").json()))
+        self.assertTrue(p["signup_pending"] and not p["active"])
+        self.assertTrue(any("asked for an account" in n["text"] for n in self.call("admin", "GET", "/notifications").json()))
+        # the administrator approves it, and only then can they sign in
+        ok = self.call("admin", "PUT", "/admin/users/" + p["id"], json={"active": True, "role_key": "site_engineer"})
+        self.assertEqual(ok.status_code, 200, ok.text)
         # sign in with the username, then with the email
         for ident in ("ravi.k", "RAVI@navyacon.com"):
             r = self.c.post("/api/login", json={"identifier": ident, "password": pw})

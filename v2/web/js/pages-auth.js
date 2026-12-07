@@ -59,9 +59,11 @@ export function authView(onSignedIn) {
       btn.disabled = true;
       try {
         const r = await POST('/signup', { name: f.name.value, email: f.email.value, username: f.username.value, phone: f.phone.value, password: pw.input.value, confirm: cf.input.value });
-        session.set(r.token); await onSignedIn(r.user);
+        panel.replaceChildren(h('div', { class: 'auth-done' }, h('div', { class: 'ok-badge' }, icon('check', 26)), h('h1', null, 'Request sent'),
+          h('p', { class: 'muted' }, 'Your account is waiting for approval by an administrator. You will be able to sign in once it is approved.'),
+          h('a', { class: 'btn primary block', href: '#/login', onclick: go('#/login') }, 'Back to sign in')));
       } catch (x) { err.textContent = x.message; } finally { btn.disabled = false; }
-    } }, ...heading('Create your account', 'It takes a minute. You can sign in with your email or a username.'),
+    } }, ...heading('Create your account', 'Your administrator approves new accounts. After that you can sign in with your email or a username.'),
       field('Full name', f.name, { required: true }), field('Email', f.email, { required: true }),
       h('div', { class: 'two-col' }, field('Username', f.username, { hint: 'Lets you sign in without the email' }), field('Phone', f.phone)),
       field('Password', pw.node, { required: true }), strengthMeter(pw.input), field('Confirm password', cf.node, { required: true }), err, btn,
