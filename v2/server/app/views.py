@@ -42,7 +42,8 @@ def can_see_po(ctx: Ctx, p: dict, below=None) -> bool:
     if sees_company(ctx, model.PO_VIEW_COMPANY) or me.can(model.PO_CREATE):
         return True
     if p["indent_id"]:
-        i = db.row(ctx.conn, "SELECT * FROM indents WHERE id=?", (p["indent_id"],))
+        m = _memo(ctx, "indent_rows", lambda: {x["id"]: x for x in db.rows(ctx.conn, "SELECT * FROM indents WHERE company_id=?", (me.company_id,))})
+        i = m.get(p["indent_id"]) or db.row(ctx.conn, "SELECT * FROM indents WHERE id=?", (p["indent_id"],))
         return bool(i) and can_see_indent(ctx, i, below)
     below = below if below is not None else everyone_below(me.id, ctx.members)
     return p["site_id"] in me.site_ids or p["created_by"] in below
@@ -115,7 +116,12 @@ def _load_items(ctx: Ctx):
 
 
 def _flagged(ctx: Ctx, gid) -> int:
-    m = _memo(ctx, "flagged", lambda: {r["grn_id"]: r["n"] for r in db.rows(ctx.conn, "SELECT gi.grn_id, COUNT(*) AS n FROM grn_items gi JOIN grns g ON g.id=gi.grn_id WHERE g.company_id=? AND gi.condition<>'good' GROUP BY gi.grn_id", (ctx.company_id,))})
+    def load():
+        m = {r["id"]: 0 for r in db.rows(ctx.conn, "SELECT id FROM grns WHERE company_id=?", (ctx.company_id,))}
+        for r in db.rows(ctx.conn, "SELECT gi.grn_id, COUNT(*) AS n FROM grn_items gi JOIN grns g ON g.id=gi.grn_id WHERE g.company_id=? AND gi.condition<>'good' GROUP BY gi.grn_id", (ctx.company_id,)):
+            m[r["grn_id"]] = r["n"]
+        return m
+    m = _memo(ctx, "flagged", load)
     if gid not in m:
         m[gid] = ctx.conn.execute("SELECT COUNT(*) FROM grn_items WHERE grn_id=? AND condition<>'good'", (gid,)).fetchone()[0]
     return m[gid]
@@ -391,15 +397,21 @@ def grn_detail(ctx: Ctx, grn_id: str) -> dict:
 def receivable(ctx: Ctx) -> list[dict]:
     """What a storekeeper can book in right now at their sites: open POs, and dispatched indents."""
     out = []
+    if not ctx.me.site_ids:
+        return out
+    left = {x["po_id"]: x["n"] for x in db.rows(ctx.conn, "SELECT pi.po_id, COALESCE(SUM(pi.quantity-pi.received),0) AS n FROM po_items pi JOIN pos p ON p.id=pi.po_id "
+                                                         "WHERE p.company_id=? AND p.status IN ('issued','partially_fulfilled') GROUP BY pi.po_id", (ctx.company_id,))}
     for p in db.rows(ctx.conn, "SELECT * FROM pos WHERE company_id=? AND status IN ('issued','partially_fulfilled') ORDER BY delivery_date", (ctx.company_id,)):
         if p["site_id"] in ctx.me.site_ids:
             r = po_row(ctx, p)
             r["kind"] = "po"
-            r["outstanding"] = ctx.conn.execute("SELECT COALESCE(SUM(quantity-received),0) FROM po_items WHERE po_id=?", (p["id"],)).fetchone()[0]
+            r["outstanding"] = left.get(p["id"], 0)
             out.append(r)
+    sent = {x["indent_id"]: x["n"] for x in db.rows(ctx.conn, "SELECT ii.indent_id, COALESCE(SUM(ii.dispatched-ii.dispatch_received),0) AS n FROM indent_items ii JOIN indents i ON i.id=ii.indent_id "
+                                                             "WHERE i.company_id=? AND i.status IN ('approved','in_procurement') GROUP BY ii.indent_id", (ctx.company_id,))}
     for i in db.rows(ctx.conn, "SELECT * FROM indents WHERE company_id=? AND status IN ('approved','in_procurement')", (ctx.company_id,)):
         if i["site_id"] in ctx.me.site_ids:
-            n = ctx.conn.execute("SELECT COALESCE(SUM(dispatched-dispatch_received),0) FROM indent_items WHERE indent_id=?", (i["id"],)).fetchone()[0]
+            n = sent.get(i["id"], 0)
             if n > 0:
                 r = indent_row(ctx, i)
                 r["kind"] = "dispatch"
