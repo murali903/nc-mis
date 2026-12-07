@@ -40,7 +40,11 @@ def backend() -> str:
 
 def _call(method: str, path: str, body: bytes | None = None, ctype: str | None = None, extra: dict | None = None):
     url, key = _cfg()
-    headers = {"Authorization": "Bearer " + key, "apikey": key}
+    # The older service_role key is a JWT and is sent both ways. The newer secret key (sb_secret_...)
+    # is not a JWT: it goes in the apikey header only.
+    headers = {"apikey": key}
+    if key.startswith("eyJ"):
+        headers["Authorization"] = "Bearer " + key
     if ctype:
         headers["Content-Type"] = ctype
     headers.update(extra or {})

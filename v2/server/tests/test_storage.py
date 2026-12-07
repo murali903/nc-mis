@@ -65,3 +65,23 @@ def test_supabase_failure_is_reported(monkeypatch):
     monkeypatch.setattr(storage, "_call", lambda *a, **k: (500, b"boom"))
     with pytest.raises(storage.StorageError):
         storage.put("x.txt", b"x")
+
+
+def test_new_secret_key_goes_in_apikey_only(monkeypatch):
+    monkeypatch.setenv("MIS_SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("MIS_SUPABASE_SERVICE_KEY", "sb_secret_abc")
+    seen = {}
+
+    class R:
+        status = 200
+        def read(self): return b"{}"
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake_open(req, timeout=0):
+        seen.update({k.lower(): v for k, v in req.header_items()})
+        return R()
+
+    monkeypatch.setattr(storage.urllib.request, "urlopen", fake_open)
+    storage.put("a.txt", b"x")
+    assert seen["apikey"] == "sb_secret_abc" and "authorization" not in seen
