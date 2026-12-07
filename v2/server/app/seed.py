@@ -77,6 +77,9 @@ def fill_office_addresses(conn) -> None:
         conn.execute("UPDATE offices SET address=?, city=COALESCE(NULLIF(city,''),?), state=COALESCE(NULLIF(state,''),?), pincode=COALESCE(NULLIF(pincode,''),?) "
                      "WHERE code=? AND (address IS NULL OR address='')", (addr, city, state, pin, code))
     conn.execute("UPDATE offices SET phone='+91 70327 03355' WHERE phone IS NULL OR phone=''")
+    conn.execute("UPDATE companies SET phone='+91 70327 03355' WHERE phone IS NULL OR phone='' OR phone='040 2355 0000'")
+    # The placeholder street address from the first set-up is not ours: addresses are kept per office.
+    conn.execute("UPDATE companies SET address=NULL WHERE address LIKE 'Plot 21, Road No. 3, Banjara Hills%'")
     conn.execute("UPDATE offices SET email='info@navyacon.com' WHERE email IS NULL OR email=''")
 
 

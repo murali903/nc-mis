@@ -174,6 +174,11 @@ def gst_kind(office: dict | None, vendor: dict | None) -> str:
     return "unknown"
 
 
+def _site_office(conn, site_id: str) -> dict:
+    """The office a site belongs to: indents, receipts and local purchases print that office's letterhead."""
+    return db.row(conn, "SELECT o.* FROM offices o JOIN sites s ON s.office_id=o.id WHERE s.id=?", (site_id,)) or {}
+
+
 def _po_header(co: dict, o: dict) -> Table:
     """Letterhead of the office the PO is issued from, with that state's GSTIN."""
     logo = Image(str(LOGO), width=16 * mm, height=16 * mm, kind="proportional") if LOGO.exists() else ""
@@ -278,7 +283,7 @@ def grn_pdf(ctx: Ctx, grn_id: str) -> tuple[bytes, str]:
     site = db.row(ctx.conn, "SELECT s.*, o.name office_name FROM sites s JOIN offices o ON o.id=s.office_id WHERE s.id=?", (raw["site_id"],))
     co = _company(ctx)
     items = db.rows(ctx.conn, "SELECT gi.*, pi.quantity ordered, pi.received received_total FROM grn_items gi LEFT JOIN po_items pi ON pi.id=gi.po_item_id WHERE gi.grn_id=? ORDER BY gi.id", (grn_id,))
-    story = [_header(co), P("GOODS RECEIPT NOTE", "title"),
+    story = [_po_header(co, _site_office(ctx.conn, raw["site_id"])), P("GOODS RECEIPT NOTE", "title"),
              _pair(_box("Receipt", [("GRN no.", g["number"]), ("Date and time", fdatetime(g["received_at"])), ("Against PO", g["po_number"] or "Direct dispatch (no purchase order)"),
                                     ("Indent", g["indent_number"]), ("Challan / invoice", g["challan_no"])], W / 2 - 2 * mm),
                    _box("Supplier and store", [("Supplier", vendor["name"] if vendor else ("Sent from company stock" if not po else "")), ("Supplier GSTIN", vendor["gstin"] if vendor else ""),
@@ -360,7 +365,7 @@ def indent_pdf(ctx: Ctx, indent_id: str) -> tuple[bytes, str]:
     i = views.indent_detail(ctx, indent_id)
     co = _company(ctx)
     site = db.row(ctx.conn, "SELECT * FROM sites WHERE id=?", (i["site_id"],))
-    story = [_header(co), P("MATERIAL INDENT", "title"),
+    story = [_po_header(co, _site_office(ctx.conn, i["site_id"])), P("MATERIAL INDENT", "title"),
              _pair(_box("Indent", [("Indent no.", i["number"] or "Draft"), ("Status", i["status"].replace("_", " ").title()), ("Raised by", i["creator"]), ("Submitted", fdatetime(i["submitted_at"]))], W / 2 - 2 * mm),
                    _box("Site", [("Site", "%s (%s)" % (site["name"], site["code"])), ("Needed by", fdate(i["required_date"])), ("Priority", i["priority"].title()), ("Purpose", i["purpose"])], W / 2 - 2 * mm)),
              Spacer(1, 6 * mm)]
@@ -381,7 +386,7 @@ def indent_pdf(ctx: Ctx, indent_id: str) -> tuple[bytes, str]:
 def lp_pdf(ctx: Ctx, lp_id: str) -> tuple[bytes, str]:
     lp = views.lp_detail(ctx, lp_id)
     co = _company(ctx)
-    story = [_header(co), P("LOCAL PURCHASE RECORD", "title"),
+    story = [_po_header(co, _site_office(ctx.conn, db.row(ctx.conn, "SELECT site_id FROM local_purchases WHERE id=?", (lp_id,))["site_id"])), P("LOCAL PURCHASE RECORD", "title"),
              _pair(_box("Record", [("Reference", lp["number"]), ("Status", lp["status"].replace("_", " ").title()), ("Recorded by", lp["recorded_by"]), ("Site", "%s (%s)" % (lp["site"], lp["site_code"]))], W / 2 - 2 * mm),
                    _box("Bill", [("Shop", lp["vendor_name"]), ("Bill no.", lp["bill_no"]), ("Bill date", fdate(lp["bill_date"])), ("Bill total (Rs.)", inr(lp["total"]))], W / 2 - 2 * mm)),
              Spacer(1, 6 * mm)]

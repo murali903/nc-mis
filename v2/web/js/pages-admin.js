@@ -251,7 +251,8 @@ async function settings() {
   return h('div', null, pageHead('Settings', 'Company details used on printed documents, and the organisation limits.'),
     section('Organisation limits', h('div', { class: 'form-grid' }, field('Local purchase limit (Rs.)', lim, { hint: 'The most a single local purchase bill may be. Larger purchases need an indent.' }), field('Default GST on a purchase order line (%)', gst)),
       h('button', { class: 'btn primary', onclick: async (e) => { const r = await run(e.currentTarget, () => PUT('/admin/settings', { local_purchase_limit: lim.value, default_gst: gst.value }), 'Settings saved'); if (r) await loadLookups(); } }, 'Save limits')),
-    section('Company', h('div', { class: 'form-grid' }, field('Name', co.name), field('Legal name', co.legal_name), field('GSTIN', co.gstin), field('PAN', co.pan), field('Phone', co.phone), field('Email', co.email), h('div', { class: 'wide' }, field('Registered address', co.address))),
+    section('Company', h('div', { class: 'form-grid' }, field('Name', co.name), field('Legal name', co.legal_name), field('GSTIN', co.gstin), field('PAN', co.pan), field('Phone', co.phone), field('Email', co.email), h('div', { class: 'wide' }, field('Registered address (optional)', co.address, { hint: 'Documents print the address of the office they are issued from. Office addresses are kept under Office addresses.' }))),
+      h('p', null, h('a', { href: '#/admin/addresses' }, 'Manage office addresses by state')),
       h('button', { class: 'btn primary', onclick: async (e) => { const r = await run(e.currentTarget, () => PUT('/admin/company', Object.fromEntries(Object.entries(co).map(([k, el]) => [k, el.value]))), 'Company saved'); if (r) await loadLookups(); } }, 'Save company')));
 }
 

@@ -39,7 +39,15 @@ async function form({ id, query }) {
   let officeTouched = !!po;
   officeSel.addEventListener('change', () => { officeTouched = true; });
   const siteSel = select([['', 'Choose a site']].concat(S.lookups.sites.filter((s) => s.active).map((s) => [s.id, s.name + ' (' + s.code + ')'])), po ? po.site_id : '');
-  siteSel.addEventListener('change', () => { if (!officeTouched) officeSel.value = officeOf(siteSel.value); });
+  // Under the choice, the address that will print, so the buyer sees exactly which letterhead goes out.
+  const officePreview = h('div', { class: 'muted small', style: 'margin-top:6px;white-space:pre-line' });
+  const showOffice = () => {
+    const o = S.lookups.offices.find((x) => x.id === (officeSel.value || officeOf(ind ? ind.site_id : siteSel.value)));
+    officePreview.textContent = o ? [o.name + ' office', o.address, [[o.city, o.pincode].filter(Boolean).join(' '), o.state].filter(Boolean).join(', '), o.gstin ? 'GSTIN ' + o.gstin : 'No GSTIN entered for this office'].filter(Boolean).join(String.fromCharCode(10)) : 'Choose the delivery site, or an office.';
+  };
+  siteSel.addEventListener('change', () => { if (!officeTouched) officeSel.value = officeOf(siteSel.value); showOffice(); });
+  officeSel.addEventListener('change', showOffice);
+  showOffice();
   const terms = Object.fromEntries(TERMS.map(([k]) => [k, h('input', { list: 'terms-' + k, value: po ? po.terms[k] || '' : '', placeholder: 'Choose or type' })]));
   const notes = h('textarea', { rows: 2, placeholder: 'Other terms' }); notes.value = po ? (po.terms.notes || '') : '';
   const gstDefault = Number(S.lookups.settings.default_gst || 18);
@@ -111,7 +119,7 @@ async function form({ id, query }) {
       field('Vendor', vendor, { required: true, hint: can('vendor.manage') ? h('a', { href: '#/vendors' }, 'Add a vendor') : null }), field('Delivery date', date, { required: true }),
       ind ? null : field('Delivery site', siteSel, { required: true }),
       po && po.number ? field('Issued from', h('div', null, officeSel.selectedOptions[0] ? officeSel.selectedOptions[0].textContent : ''), { hint: 'Fixed once the PO has a number' })
-        : field('Issued from', officeSel, { hint: 'Its address and GSTIN print on the PO' }), ind ? null : h('div', { class: 'wide' }, field('Reason for buying without an indent', reason, { required: true })),
+        : h('div', null, field('Issued from', officeSel, { hint: 'Its address and GSTIN print on the PO' }), officePreview), ind ? null : h('div', { class: 'wide' }, field('Reason for buying without an indent', reason, { required: true })),
       h('div', { class: 'wide' }, field('Remarks', remarks, { required: true })))),
     section('Items', overWrap, ed.node),
     section('Terms', h('div', { class: 'form-grid' }, TERMS.map(([k, label, opts]) => [h('datalist', { id: 'terms-' + k }, opts.map((o) => h('option', { value: o }))), field(label, terms[k])]), h('div', { class: 'wide' }, field('Other terms', notes)))),
