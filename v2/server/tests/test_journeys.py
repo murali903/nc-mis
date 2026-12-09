@@ -254,7 +254,7 @@ class Journey(unittest.TestCase):
         self.refused("store1", "POST", "/local", "bill", json=body(500, []))
         self.refused("site1", "POST", "/local", json=body(500, [up()]))
         lp = self.call("store1", "POST", "/local", json=body(9500, [up()])).json()
-        self.assertEqual(lp["waiting_on_name"], "Project Manager"); self.assertRegex(lp["number"], r"^LP-\d{4}-\d{5}$")
+        self.assertEqual(lp["waiting_on_name"], "Project Manager"); self.assertRegex(lp["number"], r"^NC-LP-[A-Z0-9]+-\d{4}-\d{4}$")
         self.refused("store1", "POST", "/local/%s/approve" % lp["id"], json={"remarks": "me"})
         self.call("pm", "POST", "/local/%s/approve" % lp["id"], json={"remarks": "ok"})
         self.assertTrue(any(lp["number"] in n["text"] for n in self.call("md", "GET", "/notifications").json()))
@@ -561,6 +561,71 @@ class Journey(unittest.TestCase):
         # bad shapes are refused, not crashed on
         self.refused("site1", "POST", "/indents", "expected form", json={"site_id": self.site("GCB"), "items": "cement"})
         self.refused("site1", "POST", "/login", json={"email": -1, "password": []})
+
+    def test_27_owner_decisions(self):
+        # item-wise approval: the approver cuts a quantity and leaves a line out, each with a reason
+        i = self.indent(items=[{"description": "ZZ cement", "unit": "bag", "quantity": 100}, {"description": "ZZ sand", "unit": "cum", "quantity": 10}, {"description": "ZZ bricks", "unit": "no", "quantity": 500}])
+        d = self.call("pm", "GET", "/indents/" + i["id"]).json()
+        c, sa, br = d["items"]
+        path = "/indents/%s/approve" % i["id"]
+        self.refused("pm", "POST", path, "why", json={"remarks": "ok", "lines": [{"id": c["id"], "quantity": 60}]})
+        self.refused("pm", "POST", path, "does not belong", json={"remarks": "ok", "lines": [{"id": "zz-nope", "quantity": 1, "note": "x"}]})
+        self.refused("pm", "POST", path, "more than zero", json={"remarks": "ok", "lines": [{"id": c["id"], "quantity": 0, "note": "x"}]})
+        self.refused("pm", "POST", path, "every line", json={"remarks": "ok", "lines": [{"id": x["id"], "not_approved": True, "note": "no"} for x in d["items"]]})
+        self.assertEqual(self.call("pm", "GET", "/indents/" + i["id"]).json()["status"], "pending_approval")
+        r = self.call("pm", "POST", path, json={"remarks": "approved in part", "lines": [{"id": c["id"], "quantity": 60, "note": "site has stock"}, {"id": sa["id"], "not_approved": True, "note": "not needed yet"}]}).json()
+        self.assertEqual(r["status"], "approved")
+        got = {x["description"]: x for x in self.call("proc", "GET", "/indents/" + i["id"]).json()["items"]}
+        self.assertEqual((got["ZZ cement"]["quantity"], got["ZZ cement"]["asked_quantity"], got["ZZ cement"]["line_note"]), (60, 100, "site has stock"))
+        self.assertEqual((got["ZZ sand"]["quantity"], got["ZZ sand"]["asked_quantity"]), (0, 10))
+        self.assertEqual((got["ZZ bricks"]["quantity"], got["ZZ bricks"]["asked_quantity"]), (500, None))
+        self.assertEqual(got["ZZ cement"]["open_to_order"], 60); self.assertEqual(got["ZZ sand"]["open_to_order"], 0)
+        tl = " ".join(str(t.get("remarks")) for t in self.call("proc", "GET", "/indents/" + i["id"]).json()["timeline"])
+        self.assertIn("ZZ cement 100 to 60", tl); self.assertIn("ZZ sand not approved", tl)
+        # the raiser was told what changed
+        notes = " ".join(n["text"] for n in self.call("site1", "GET", "/notifications").json())
+        self.assertIn("approved in part", notes)
+        # approving without any lines still approves everything as asked
+        j = self.indent()
+        self.call("pm", "POST", "/indents/%s/approve" % j["id"], json={"remarks": "ok"})
+        self.assertEqual([x["asked_quantity"] for x in self.call("proc", "GET", "/indents/" + j["id"]).json()["items"]], [None, None])
+
+        # the manager can cancel an approved indent that has nothing against it; nobody else
+        k = self.approved_indent()
+        self.assertIn("cancel", self.call("pm", "GET", "/indents/" + k["id"]).json()["actions"])
+        for who in ("site1", "proc", "store1"):
+            self.assertNotIn("cancel", self.call(who, "GET", "/indents/" + k["id"]).json()["actions"])
+            self.refused(who, "POST", "/indents/%s/cancel" % k["id"], json={"remarks": "x"})
+        self.refused("pm", "POST", "/indents/%s/cancel" % k["id"], "remarks", json={"remarks": ""})
+        self.assertEqual(self.call("pm", "POST", "/indents/%s/cancel" % k["id"], json={"remarks": "no longer needed"}).json()["status"], "cancelled")
+        self.assertIn("cancelled", " ".join(n["text"] for n in self.call("site1", "GET", "/notifications").json()))
+        self.refused("pm", "POST", "/indents/%s/cancel" % k["id"], "approved")
+        self.assertNotIn(k["id"], [x["id"] for x in self.call("proc", "GET", "/indents").json() if x["status"] != "cancelled"])
+        # ... but not once an order exists
+        m = self.approved_indent(items=[{"description": "ZZ cancel", "unit": "no", "quantity": 2}])
+        self.po("proc", m, qty=2, rate=10)
+        self.assertNotIn("cancel", self.call("pm", "GET", "/indents/" + m["id"]).json()["actions"])
+        self.refused("pm", "POST", "/indents/%s/cancel" % m["id"], "order", json={"remarks": "x"})
+
+        # the MD can return a PO for correction, with a reason; it goes back to its raiser as a draft
+        o = self.approved_indent(items=[{"description": "ZZ steel", "unit": "kg", "quantity": 5000}])
+        p = self.call("proc", "POST", "/pos/%s/submit" % self.po("proc", o, qty=5000, rate=70)["id"]).json()
+        acts = self.call("md", "GET", "/pos/" + p["id"]).json()["actions"]
+        self.assertTrue({"approve", "return", "reject"} <= set(acts), acts)
+        self.refused("md", "POST", "/pos/%s/return" % p["id"], "remarks", json={"remarks": ""})
+        self.refused("proc", "POST", "/pos/%s/return" % p["id"], json={"remarks": "x"})
+        r = self.call("md", "POST", "/pos/%s/return" % p["id"], json={"remarks": "rate is high, ask the vendor again"}).json()
+        self.assertEqual(r["status"], "draft")
+        self.assertIn("returned for correction", " ".join(n["text"] for n in self.call("proc", "GET", "/notifications").json()))
+
+        # the PM sees PO values on the orders for their sites
+        g = self.approved_indent(items=[{"description": "ZZ values", "unit": "no", "quantity": 3}])
+        q = self.call("proc", "POST", "/pos/%s/submit" % self.po("proc", g, qty=3, rate=200)["id"]).json()
+        seen = self.call("pm", "GET", "/pos/" + q["id"]).json()
+        self.assertIsNotNone(seen["total"]); self.assertIsNotNone(seen["items"][0]["rate"])
+        self.assertTrue(all(x["total"] is not None for x in self.call("pm", "GET", "/pos").json()))
+        # ... while site staff still do not
+        self.assertIsNone(self.call("site1", "GET", "/pos/" + q["id"]).json()["total"]) if self.call("site1", "GET", "/pos/" + q["id"], ok=False).status_code == 200 else None
 
     def test_23_ticket_and_retry(self):
         self.assertEqual(self.c.get("/api/lookups?token=" + self.as_("md")["Authorization"][7:]).status_code, 403)

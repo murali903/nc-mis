@@ -5,7 +5,7 @@
     |  |   |   |    running number, restarts each financial year
     |  |   |   financial year, April to March (2026-27)
     |  |   where: the site for indents and receipts, the office for purchase orders
-    |  what: IND indent, PO purchase order, GRN goods receipt
+    |  what: IND indent, PO purchase order, GRN goods receipt, LP local purchase
     company
 
 The running number is kept per company + document type + place + financial year,
@@ -19,7 +19,7 @@ import re
 
 from .model import RuleError
 
-DOC_TYPES = {"IND": "site", "PO": "office", "GRN": "site"}
+DOC_TYPES = {"IND": "site", "PO": "office", "GRN": "site", "LP": "site"}
 _CODE = re.compile(r"^[A-Z0-9]{2,5}$")
 
 

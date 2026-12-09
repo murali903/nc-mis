@@ -325,6 +325,7 @@ LATER_COLUMNS = {
     "offices": [("pincode", "TEXT"), ("email", "TEXT")],
     "local_purchases": [("escalated_by", "TEXT NOT NULL DEFAULT '[]'")],
     "roles": [("active", "INTEGER NOT NULL DEFAULT 1")],
+    "indent_items": [("asked_quantity", "REAL"), ("line_note", "TEXT")],
 }
 
 

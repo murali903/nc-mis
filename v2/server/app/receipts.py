@@ -200,7 +200,7 @@ def record_local(ctx: Ctx, data: dict) -> dict:
     if not docs or not all(docs):
         raise RuleError("Attach the bill (a photo or PDF)")
     approver = _lp_approver(ctx, site_id)
-    lp_id, number = db.new_id(), next_lp_number(conn)
+    lp_id, number = db.new_id(), next_lp_number(conn, ctx.company_id, site_id)
     conn.execute("INSERT INTO local_purchases(id, company_id, number, site_id, recorded_by, vendor_name, bill_no, bill_date, total, reason, waiting_on) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                  (lp_id, ctx.company_id, number, site_id, ctx.id, vendor, bill_no, bill_date.isoformat(), float(total), clean(data.get("reason")) or None, approver.id))
     for desc, unit, q, amt in its:

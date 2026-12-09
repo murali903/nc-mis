@@ -59,7 +59,7 @@ def can_see_lp(ctx: Ctx, lp: dict) -> bool:
 
 
 def rates_visible(ctx: Ctx) -> bool:
-    return any(ctx.me.can(p) for p in (model.PO_CREATE, model.PO_APPROVE, model.PO_VIEW_COMPANY, model.ADMIN))
+    return any(ctx.me.can(p) for p in (model.PO_CREATE, model.PO_APPROVE, model.PO_VIEW_COMPANY, model.INDENT_APPROVE, model.ADMIN))
 
 
 def name(ctx: Ctx, mid) -> str | None:
@@ -207,6 +207,8 @@ def indent_actions(ctx: Ctx, i: dict) -> list[str]:
         a += ["edit", "submit"] + (["delete"] if st == "draft" else [])
     if ind_svc.can_escalate_approved(ctx, i):
         a.append("escalate")
+    if ind_svc.can_cancel_approved(ctx, i):
+        a.append("cancel")
     if st == "pending_approval":
         if i["waiting_on"] == me.id and me.can(model.INDENT_APPROVE) and not mine:
             a += ["approve", "return", "reject"]
@@ -299,7 +301,7 @@ def po_actions(ctx: Ctx, p: dict) -> list[str]:
         if p["waiting_on"] == me.id and p["created_by"] != me.id and me.can(model.PO_APPROVE):
             val = po_svc.value_for_limit(conn, p)
             can_up = any(b.can(model.PO_APPROVE) and b.covers(val) for b in chain_above(me.id, ctx.members))
-            a += (["approve", "reject"] if me.covers(val) else []) + (["escalate"] if can_up else [])
+            a += (["approve", "return", "reject"] if me.covers(val) else []) + (["escalate"] if can_up else [])
         elif p["waiting_on"] and p["created_by"] != me.id and me.can(model.PO_APPROVE) and is_above(me.id, p["waiting_on"], ctx.members) and me.covers(po_svc.value_for_limit(conn, p)):
             a.append("take_over")
     if st == "issued" and po_svc.can_amend(ctx, p) and not po_svc.received_anything(conn, p["id"]):
@@ -523,11 +525,11 @@ def dashboard(ctx: Ctx, frm: str = "", to: str = "") -> dict:
             "local_pending": sum(1 for x in lps if x["status"] == "pending_approval"),
             "local_spend_30d": sum(x["total"] or 0 for x in lps if x["status"] != "rejected" and in_30(x["bill_date"] or x["created_at"])),
             "vendors": db.row(ctx.conn, "SELECT COUNT(*) n FROM vendors WHERE company_id=? AND active=1", (ctx.company_id,))["n"],
-            "urgent": sum(1 for i in indents if i["priority"] == "urgent" and i["status"] not in ("completed", "rejected", "draft"))}
+            "urgent": sum(1 for i in indents if i["priority"] == "urgent" and i["status"] not in ("completed", "rejected", "draft", "cancelled"))}
     return {"waiting": waiting, "mine": mine, "buy": buy, "more": more, "store": store, "indent_counts": status_counts, "po_counts": po_counts, "recent": recent,
             "overdue": {"indents": [i for i in indents if i["overdue"]], "pos": [p for p in pos if p["overdue"]]},
             "flagged": [g for g in grns if g["flagged"] and not g["reversed_at"]][:10],
-            "totals": {"open_indents": sum(1 for i in indents if i["status"] not in ("completed", "rejected", "draft")),
+            "totals": {"open_indents": sum(1 for i in indents if i["status"] not in ("completed", "rejected", "draft", "cancelled")),
                        "open_pos": sum(1 for p in pos if p["status"] in ("issued", "partially_fulfilled", "pending_approval", "approved")),
                        "po_value_open": sum(p["total"] or 0 for p in pos if p["status"] in ("issued", "partially_fulfilled")),
                        "po_value_pending": sum(p["total"] or 0 for p in pos if p["status"] in ("approved", "pending_approval"))}}
@@ -617,7 +619,7 @@ def reports(ctx: Ctx, frm: str = "", to: str = "") -> dict:
     now = core.ist()
     aging = []
     for i in all_i.values():
-        if i["status"] in ("completed", "rejected", "draft"):
+        if i["status"] in ("completed", "rejected", "draft", "cancelled"):
             continue
         born = dt.datetime.fromisoformat((i["submitted_at"] or i["created_at"]).replace(" ", "T"))
         aging.append({"id": i["id"], "number": i["number"], "site": i["site"], "site_id": i["site_id"], "status": i["status"], "priority": i["priority"], "since": i["submitted_at"] or i["created_at"], "days": max((now - born).days, 0)})

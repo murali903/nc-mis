@@ -99,7 +99,7 @@ class Fuzz(unittest.TestCase):
             self.fails.append("%s %s %s %s -> %s %s" % (who, m, path, kw.get("json"), r.status_code, r.text[:120]))
 
     def test_every_endpoint_every_role(self):
-        actions = {"indents": ["submit", "approve", "return", "reject", "escalate", "take-over", "assign", "dispatch", "close-short", "nope"],
+        actions = {"indents": ["submit", "approve", "return", "reject", "escalate", "take-over", "assign", "dispatch", "close-short", "cancel", "nope"],
                    "pos": ["submit", "approve", "reject", "escalate", "take-over", "issue", "amend", "cancel", "close", "link-indent", "nope"],
                    "local": ["approve", "reject", "take-over", "nope"]}
         for m, path in self.paths():

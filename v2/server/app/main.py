@@ -385,7 +385,8 @@ def indents_delete(iid: str, request: Request):
 
 INDENT_ACTIONS = {
     "submit": lambda c, i, d: indents.submit(c, i, bool(d.get("allow_duplicate"))),
-    "approve": lambda c, i, d: indents.approve(c, i, remarks(d)),
+    "approve": lambda c, i, d: indents.approve(c, i, remarks(d), d.get("lines")),
+    "cancel": lambda c, i, d: indents.cancel_approved(c, i, remarks(d)),
     "return": lambda c, i, d: indents.send_back(c, i, remarks(d), False),
     "reject": lambda c, i, d: indents.send_back(c, i, remarks(d), True),
     "escalate": lambda c, i, d: indents.escalate(c, i, remarks(d)),
@@ -445,6 +446,7 @@ PO_ACTIONS = {
     "submit": lambda c, i, d: pos.submit(c, i),
     "approve": lambda c, i, d: pos.approve(c, i, remarks(d)),
     "reject": lambda c, i, d: pos.reject(c, i, remarks(d)),
+    "return": lambda c, i, d: pos.return_for_correction(c, i, remarks(d)),
     "escalate": lambda c, i, d: pos.escalate(c, i, remarks(d)),
     "take-over": lambda c, i, d: pos.take_over(c, i, remarks(d)),
     "issue": lambda c, i, d: pos.issue(c, i),

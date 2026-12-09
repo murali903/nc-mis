@@ -224,13 +224,9 @@ def next_number(conn, company_id: str, doc_type: str, place_id: str, on: Optiona
     return numbering.format_number(company["code"], doc_type, place["code"], on, seq)
 
 
-def next_lp_number(conn, on: Optional[dt.date] = None) -> str:
-    on = on or today()
-    key = "LP-%d" % on.year
-    conn.execute("INSERT INTO counters(key, value) VALUES (?,0) ON CONFLICT(key) DO NOTHING", (key,))
-    conn.execute("UPDATE counters SET value=value+1 WHERE key=?", (key,))
-    seq = conn.execute("SELECT value FROM counters WHERE key=?", (key,)).fetchone()[0]
-    return "LP-%d-%05d" % (on.year, seq)
+def next_lp_number(conn, company_id: str, site_id: str, on: Optional[dt.date] = None) -> str:
+    """Local purchases are numbered like every other document: NC-LP-GCB-2627-0001 (older ones, LP-2026-00009, keep their numbers)."""
+    return next_number(conn, company_id, "LP", site_id, on)
 
 
 def log(conn, etype: str, eid: str, actor: Optional[str], action: str, remarks: Optional[str] = None) -> None:

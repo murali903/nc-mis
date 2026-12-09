@@ -14,7 +14,7 @@ async function list() {
         { key: 'waiting_on_name', label: 'Waiting on', render: (r) => r.waiting_on_name || (r.status === 'in_procurement' ? r.assigned_to_name : '') || '' },
         { key: 'progress', label: 'Received', render: (r) => r.status === 'draft' ? '' : h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('div', { class: 'progress' }, h('i', { style: 'width:' + r.progress + '%' })), h('span', { class: 'small muted' }, r.progress + '%')), csv: (r) => r.progress + '%' }]),
       rows, searchKeys: ['site', 'first_item', 'creator', 'purpose', 'waiting_on_name', 'required_date', 'created_at'], csvName: 'indents', dateKey: (r) => r.submitted_at || r.created_at, dateLabel: 'Raised in',
-      filters: [{ key: 'status', label: 'All statuses', options: STATUS_OPTIONS(['draft', 'pending_approval', 'returned_for_revision', 'rejected', 'approved', 'in_procurement', 'completed']) }, { key: 'site', label: 'All sites', options: sites }],
+      filters: [{ key: 'status', label: 'All statuses', options: STATUS_OPTIONS(['draft', 'pending_approval', 'returned_for_revision', 'rejected', 'approved', 'in_procurement', 'completed', 'cancelled']) }, { key: 'site', label: 'All sites', options: sites }],
       onRow: (r) => { location.hash = '#/indents/' + r.id; }, emptyMsg: 'No indents yet', initialSort: null }));
 }
 
@@ -74,11 +74,42 @@ async function form({ id }) {
       h('button', { class: 'btn primary', onclick: (e) => save(e.currentTarget, true) }, icon('send', 16), 'Submit for approval')));
 }
 
+// ---------------------------------------------------------------- approving line by line
+// The approver can cut a quantity or leave a line out; each change needs a short reason. Untouched lines are approved as asked.
+function approveDialog(i, btn, refresh) {
+  const rows = i.items.map((x) => {
+    const qty = h('input', { type: 'number', min: '0', step: 'any', value: x.quantity, style: 'width:96px', 'aria-label': 'Approved quantity for ' + x.description });
+    const off = h('input', { type: 'checkbox', 'aria-label': 'Not approved: ' + x.description });
+    const note = h('input', { type: 'text', maxlength: '200', placeholder: 'Reason for the change', 'aria-label': 'Reason for ' + x.description });
+    const changed = () => off.checked || Number(qty.value) !== Number(x.quantity);
+    const sync = () => { qty.disabled = off.checked; note.style.visibility = changed() ? 'visible' : 'hidden'; };
+    qty.addEventListener('input', sync); off.addEventListener('change', sync); sync();
+    return { x, qty, off, note, changed, tr: h('tr', null, h('td', null, x.description, h('div', { class: 'cell-sub' }, num(x.quantity) + ' ' + x.unit + ' asked')), h('td', { class: 'num', style: 'white-space:nowrap' }, qty, ' ', x.unit), h('td', { style: 'white-space:nowrap' }, h('label', { style: 'display:inline-flex;align-items:center;gap:6px;cursor:pointer' }, off, 'Not approved')), h('td', null, note)) };
+  });
+  const ta = h('textarea', { rows: 3, placeholder: 'Write your remarks' });
+  const err = h('div', { class: 'field-err' });
+  let done = false;
+  const m = modal({ title: 'Approve indent ' + i.number, wide: true, onClose: () => { done = true; },
+    body: [h('p', { class: 'muted' }, 'Approve as asked, or change a quantity or leave a line out below. A line you change needs a reason; the raiser is told.'),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', null, h('tr', null, ['Material', 'Approve', 'Leave out', 'Reason'].map((t) => h('th', null, t)))), h('tbody', null, rows.map((r) => r.tr)))),
+      h('label', { class: 'field' }, h('span', null, 'Remarks *'), ta), err],
+    actions: [h('button', { class: 'btn', onclick: () => m.close(null) }, 'Cancel'),
+      h('button', { class: 'btn ok', onclick: async (ev) => {
+        err.textContent = '';
+        if (!ta.value.trim()) { err.textContent = 'Remarks are required to approve.'; ta.focus(); return; }
+        const lines = rows.filter((r) => r.changed()).map((r) => ({ id: r.x.id, quantity: Number(r.qty.value), not_approved: r.off.checked, note: r.note.value.trim() }));
+        const missing = rows.find((r) => r.changed() && !r.note.value.trim());
+        if (missing) { err.textContent = 'Give a reason for ' + missing.x.description + '.'; missing.note.focus(); return; }
+        const res = await run(ev.currentTarget, () => POST('/indents/' + i.id + '/approve', { remarks: ta.value.trim(), lines }), lines.length ? 'Approved in part' : 'Indent approved');
+        if (res) { m.close(null); refresh(); }
+      } }, 'Approve')] });
+}
+
 // ---------------------------------------------------------------- detail
 const FLOW = [['draft', 'Draft'], ['pending_approval', 'Approval'], ['approved', 'Approved'], ['in_procurement', 'Procurement'], ['completed', 'Received']];
 function steps(status) {
-  const idx = { draft: 0, returned_for_revision: 0, rejected: 1, pending_approval: 1, approved: 2, in_procurement: 3, completed: 4 }[status];
-  return h('div', { class: 'steps' }, FLOW.map(([k, label], i) => h('div', { class: 'step ' + (status === 'rejected' && i === 1 ? 'bad' : i < idx ? 'done' : i === idx ? (status === 'completed' ? 'done' : 'now') : '') }, status === 'rejected' && i === 1 ? 'Rejected' : status === 'returned_for_revision' && i === 0 ? 'Returned' : label)));
+  const idx = { draft: 0, returned_for_revision: 0, rejected: 1, cancelled: 2, pending_approval: 1, approved: 2, in_procurement: 3, completed: 4 }[status];
+  return h('div', { class: 'steps' }, FLOW.map(([k, label], i) => h('div', { class: 'step ' + ((status === 'rejected' && i === 1) || (status === 'cancelled' && i === 2) ? 'bad' : i < idx ? 'done' : i === idx ? (status === 'completed' ? 'done' : 'now') : '') }, status === 'rejected' && i === 1 ? 'Rejected' : status === 'cancelled' && i === 2 ? 'Cancelled' : status === 'returned_for_revision' && i === 0 ? 'Returned' : label)));
 }
 
 async function detail({ id }) {
@@ -106,7 +137,8 @@ async function detail({ id }) {
     if (r) refresh();
   } } }, icon('send', 16), i.status === 'draft' ? 'Submit for approval' : 'Resubmit'));
   if (has('delete')) buttons.push(h('button', { class: 'btn danger', onclick: async (e) => { if (await confirmBox({ title: 'Delete draft', text: 'This draft will be deleted.', confirm: 'Delete', danger: true })) { await run(e.currentTarget, () => DEL('/indents/' + id), 'Draft deleted'); location.hash = '#/indents'; } } }, icon('trash', 16), 'Delete'));
-  if (has('approve')) buttons.push(h('button', { class: 'btn ok', onclick: withRemarks('approve', { title: 'Approve indent ' + i.number, label: 'Remarks', hint: 'Your remarks are recorded against your name.', confirm: 'Approve' }, 'Indent approved') }, icon('check', 16), 'Approve'));
+  if (has('approve')) buttons.push(h('button', { class: 'btn ok', onclick: (e) => approveDialog(i, e.currentTarget, refresh) }, icon('check', 16), 'Approve'));
+  if (has('cancel')) buttons.push(h('button', { class: 'btn danger', onclick: withRemarks('cancel', { title: 'Cancel indent ' + i.number, label: 'Why it is being cancelled', hint: 'Nothing has been ordered or sent against it. ' + i.creator + ' and procurement are told.', confirm: 'Cancel indent', danger: true }, 'Indent cancelled') }, icon('xc', 16), 'Cancel indent'));
   if (has('return')) buttons.push(h('button', { class: 'btn', onclick: withRemarks('return', { title: 'Return for revision', label: 'What should be corrected', confirm: 'Return to ' + i.creator }, 'Returned for revision') }, icon('undo', 16), 'Return'));
   if (has('reject')) buttons.push(h('button', { class: 'btn danger', onclick: withRemarks('reject', { title: 'Reject indent', label: 'Reason for rejecting', confirm: 'Reject', danger: true }, 'Indent rejected') }, icon('xc', 16), 'Reject'));
   if (has('escalate')) buttons.push(h('button', { class: 'btn', onclick: withRemarks('escalate', { title: 'Escalate indent', label: 'Why are you escalating', hint: 'It goes to the next person above you who can decide it, and you are told the outcome.', confirm: 'Escalate' }, 'Escalated') }, icon('up', 16), 'Escalate'));
@@ -119,12 +151,13 @@ async function detail({ id }) {
 
   if (i.status !== 'draft' && can('indent.create')) buttons.push(h('button', { class: 'btn', onclick: async (e) => { const r = await run(e.currentTarget, () => POST('/indents/' + id + '/duplicate'), 'Copied to a new draft'); if (r) location.hash = '#/indents/' + r.id + '/edit'; } }, icon('copy', 16), 'Duplicate'));
   const waiting = i.status === 'pending_approval' ? h('div', { class: 'callout info' }, icon('clock'), h('div', null, h('b', null, 'Waiting for ' + i.waiting_on_name + '. '), i.waiting_on === S.me.id ? 'This is waiting for your decision.' : 'Only this person, or someone above them who takes it over, can decide it.')) : null;
-  const sent = ['returned_for_revision', 'rejected'].includes(i.status) ? h('div', { class: 'callout ' + (i.status === 'rejected' ? 'bad' : 'warn') }, icon('alert'), h('div', null, h('b', null, (i.status === 'rejected' ? 'Rejected' : 'Returned for revision') + ': '), i.last_remarks || '')) : null;
+  const sent = ['returned_for_revision', 'rejected', 'cancelled'].includes(i.status) ? h('div', { class: 'callout ' + (i.status === 'returned_for_revision' ? 'warn' : 'bad') }, icon('alert'), h('div', null, h('b', null, (i.status === 'rejected' ? 'Rejected' : i.status === 'cancelled' ? 'Cancelled' : 'Returned for revision') + ': '), i.last_remarks || '')) : null;
 
-  const itemsTable = h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', null, h('tr', null, ['#', 'Material', 'Unit', 'Asked', 'On PO', 'Sent', 'Received', 'Short', 'To order', 'Progress'].map((t, k) => h('th', { class: k >= 3 && k < 9 ? 'num' : '' }, t)))),
-    h('tbody', null, i.items.map((x) => h('tr', null, h('td', null, x.line_no), h('td', null, x.description, x.remarks ? h('div', { class: 'cell-sub' }, x.remarks) : null), h('td', null, x.unit),
-      h('td', { class: 'num' }, num(x.quantity)), h('td', { class: 'num' }, num(x.ordered)), h('td', { class: 'num' }, num(x.dispatched)), h('td', { class: 'num' }, num(x.received)), h('td', { class: 'num' }, num(x.closed_short)),
-      h('td', { class: 'num' }, i.status === 'draft' ? '' : num(x.open_to_order)), h('td', null, h('div', { class: 'progress' }, h('i', { style: 'width:' + Math.min(100, Math.round((x.received + x.closed_short) / x.quantity * 100)) + '%' }))))))));
+  const cut = i.items.some((x) => x.asked_quantity != null);
+  const itemsTable = h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', null, h('tr', null, ['#', 'Material', 'Unit', cut ? 'Asked' : 'Quantity', ...(cut ? ['Approved'] : []), 'On PO', 'Sent', 'Received', 'Short', 'To order', 'Progress'].map((t, k) => h('th', { class: k >= 3 && k < (cut ? 10 : 9) ? 'num' : '' }, t)))),
+    h('tbody', null, i.items.map((x) => h('tr', null, h('td', null, x.line_no), h('td', null, x.description, x.remarks ? h('div', { class: 'cell-sub' }, x.remarks) : null, x.line_note ? h('div', { class: 'cell-sub' }, (x.quantity > 0 ? 'Approver: ' : 'Not approved: ') + x.line_note) : null), h('td', null, x.unit),
+      h('td', { class: 'num' }, num(x.asked_quantity != null ? x.asked_quantity : x.quantity)), ...(cut ? [h('td', { class: 'num' }, x.quantity > 0 ? num(x.quantity) : h('span', { class: 'badge danger' }, 'Not approved'))] : []), h('td', { class: 'num' }, num(x.ordered)), h('td', { class: 'num' }, num(x.dispatched)), h('td', { class: 'num' }, num(x.received)), h('td', { class: 'num' }, num(x.closed_short)),
+      h('td', { class: 'num' }, i.status === 'draft' ? '' : num(x.open_to_order)), h('td', null, h('div', { class: 'progress' }, h('i', { style: 'width:' + (x.quantity > 0 ? Math.min(100, Math.round((x.received + x.closed_short) / x.quantity * 100)) : 0) + '%' }))))))));
 
   const side = [
     section('Details', kv([['Site', i.site + ' (' + i.site_code + ')'], ['Raised by', i.creator], ['Needed by', fdate(i.required_date)], ['Sent from', i.dispatch_source], ['Expected at site', i.dispatch_expected ? fdate(i.dispatch_expected) : null], ['Priority', h('span', { class: 'pill ' + (i.priority === 'urgent' ? 'urgent' : '') }, i.priority)],

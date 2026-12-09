@@ -105,7 +105,7 @@ async function dashboardBody(q, periodKey, picker) {
     rows: [...od.indents.map((r) => ({ kind: 'Indent', number: r.number, what: r.site + ': ' + (r.first_item || ''), due: r.required_date, _href: '#/indents/' + r.id })), ...od.pos.map((r) => ({ kind: 'Purchase order', number: r.number, what: (r.vendor || '') + ', ' + r.site, due: r.delivery_date, _href: '#/pos/' + r.id }))],
     onRow: (r) => { location.hash = r._href; } }))));
   const counts = d.indent_counts, total = Object.values(counts).reduce((a, b) => a + b, 0) || 1;
-  const order = ['draft', 'pending_approval', 'returned_for_revision', 'approved', 'in_procurement', 'completed', 'rejected'];
+  const order = ['draft', 'pending_approval', 'returned_for_revision', 'approved', 'in_procurement', 'completed', 'rejected', 'cancelled'];
   const right = [
     h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'Indents by status')), h('div', { class: 'card-body' },
       Object.keys(counts).length ? donut({ data: order.filter((s) => counts[s]).map((s) => [statusLabel(s), counts[s]]), colors: order.filter((s) => counts[s]).map((s) => STATUS_COLOR[s]), center: [total === 1 && !Object.keys(counts).length ? 0 : Object.values(counts).reduce((a, b) => a + b, 0), 'indents'], size: 150 }) : h('span', { class: 'muted' }, 'No indents yet'))),

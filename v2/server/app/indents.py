@@ -160,7 +160,7 @@ def delete_draft(ctx: Ctx, indent_id: str) -> None:
 
 def _same_day_twin(conn, ind: dict, its: list[dict]) -> str | None:
     key = sorted((i["description"].strip().lower(), float(i["quantity"]), i["unit"]) for i in its)
-    for o in db.rows(conn, "SELECT id, number, submitted_at FROM indents WHERE created_by=? AND site_id=? AND id<>? AND number IS NOT NULL AND status NOT IN ('rejected','draft')",
+    for o in db.rows(conn, "SELECT id, number, submitted_at FROM indents WHERE created_by=? AND site_id=? AND id<>? AND number IS NOT NULL AND status NOT IN ('rejected','draft','cancelled')",
                      (ind["created_by"], ind["site_id"], ind["id"])):
         if not o["submitted_at"] or str(o["submitted_at"])[:10] < (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=20)).strftime("%Y-%m-%d"):
             continue
@@ -218,15 +218,57 @@ def _tell_outcome(ctx: Ctx, ind: dict, verb: str, remarks: str) -> None:
     notify(ctx.conn, people, "Indent %s was %s by %s: %s" % (ind["number"], verb, ctx.me.name, clean(remarks)), "#/indents/" + ind["id"], skip=ctx.id)
 
 
-def approve(ctx: Ctx, indent_id: str, remarks: str) -> dict:
+def _qty_text(v) -> str:
+    return format(num(v).normalize(), "f")
+
+
+def _part_approval(ctx: Ctx, ind: dict, lines) -> list[str]:
+    """The approver may cut a line's quantity or leave a line out. Each change needs a reason; the first asked
+    quantity is kept beside the approved one. Returns a sentence for each change."""
+    have = {x["id"]: x for x in items(ctx.conn, ind["id"])}
+    changes, seen = [], set()
+    for raw in rows_in(lines):
+        x = have.get(clean(raw.get("id")))
+        if not x:
+            raise RuleError("A line in your decision does not belong to this indent")
+        if x["id"] in seen:
+            raise RuleError("A line appears twice in your decision")
+        seen.add(x["id"])
+        left_out = bool(raw.get("not_approved"))
+        new = Decimal(0) if left_out else qty3(raw.get("quantity", x["quantity"]), "%s: approved quantity" % x["description"])
+        if not left_out and new <= 0:
+            raise RuleError("%s: the approved quantity must be more than zero. Tick 'Not approved' to leave the line out." % x["description"])
+        if new > MAX_QTY:
+            raise RuleError("%s: %s is more than any site would ask for. Check the quantity." % (x["description"], _qty_text(new)))
+        old = qty3(x["quantity"])
+        if new == old:
+            continue
+        note = text(raw.get("note"), "A note", 200)
+        if not note:
+            raise RuleError("Say why for %s: a line you change or leave out needs a reason" % x["description"])
+        changes.append((x, new, note, left_out))
+    kept = sum(1 for x in have.values() if x["id"] not in {c[0]["id"] for c in changes} and num(x["quantity"]) > 0) + sum(1 for c in changes if not c[3])
+    if changes and kept == 0:
+        raise RuleError("Every line is marked not approved. Reject the indent instead.")
+    out = []
+    for x, new, note, left_out in changes:
+        ctx.conn.execute("UPDATE indent_items SET asked_quantity=COALESCE(asked_quantity, quantity), quantity=?, line_note=? WHERE id=?", (float(new), note, x["id"]))
+        out.append("%s not approved (%s)" % (x["description"], note) if left_out else
+                   "%s %s to %s %s (%s)" % (x["description"], _qty_text(x["quantity"]), _qty_text(new), x["unit"], note))
+    return out
+
+
+def approve(ctx: Ctx, indent_id: str, remarks: str, lines=None) -> dict:
     ind = _decide_prelude(ctx, indent_id, remarks, "approve")
     conn = ctx.conn
+    changed = _part_approval(ctx, ind, lines) if lines else []
+    detail = clean(remarks) + (". Approved in part: " + "; ".join(changed) if changed else "")
     # an approved indent that procurement had escalated keeps its buyer and goes straight back to them
     conn.execute("UPDATE indents SET status=?, waiting_on=NULL, decided_at=?, last_remarks=?, updated_at=? WHERE id=?",
                  ("in_procurement" if ind["assigned_to"] else "approved", now(), clean(remarks), now(), indent_id))
     add_involved(conn, "indents", indent_id, ctx.id)
-    log(conn, "indent", indent_id, ctx.id, "Approved", clean(remarks))
-    _tell_outcome(ctx, ind, "approved", remarks)
+    log(conn, "indent", indent_id, ctx.id, "Approved in part" if changed else "Approved", detail)
+    _tell_outcome(ctx, ind, "approved in part" if changed else "approved", detail)
     buyers = [ind["assigned_to"]] if ind["assigned_to"] else [m.id for m in ctx.members.values() if m.can(model.PO_CLOSE)]
     notify(conn, buyers, "Indent %s is approved and ready for procurement" % ind["number"], "#/indents/" + indent_id, skip=ctx.id)
     emit(ctx, "indent.approved", "indent", indent_id, ctx.id, ctx.company_id, number=ind["number"])
@@ -236,6 +278,8 @@ def approve(ctx: Ctx, indent_id: str, remarks: str) -> dict:
 def send_back(ctx: Ctx, indent_id: str, remarks: str, reject: bool) -> dict:
     ind = _decide_prelude(ctx, indent_id, remarks, "reject" if reject else "return")
     status, verb = ("rejected", "rejected") if reject else ("returned_for_revision", "returned for revision")
+    # an earlier part approval (the indent came back for a fresh decision) is undone: the raiser sees what was first asked
+    ctx.conn.execute("UPDATE indent_items SET quantity=asked_quantity, asked_quantity=NULL, line_note=NULL WHERE indent_id=? AND asked_quantity IS NOT NULL", (indent_id,))
     ctx.conn.execute("UPDATE indents SET status=?, waiting_on=NULL, decided_at=?, last_remarks=?, updated_at=? WHERE id=?",
                      (status, now(), clean(remarks), now(), indent_id))
     add_involved(ctx.conn, "indents", indent_id, ctx.id)
@@ -285,6 +329,38 @@ def _escalate_approved(ctx: Ctx, ind: dict, remarks: str) -> dict:
     log(ctx.conn, "indent", ind["id"], ctx.id, "Sent back to %s for a fresh decision" % target.name, clean(remarks))
     notify(ctx.conn, [target.id], "Indent %s was escalated to you by %s for a fresh decision: %s" % (ind["number"], ctx.me.name, clean(remarks)), "#/indents/" + ind["id"])
     return load(ctx, ind["id"])
+
+
+def can_cancel_approved(ctx: Ctx, ind: dict) -> bool:
+    """The manager above the raiser can call off an approved indent while nothing has been ordered or sent against it."""
+    me = ctx.me
+    if ind["status"] not in LIVE_INDENT or not me.can(model.INDENT_APPROVE) or ind["created_by"] == me.id:
+        return False
+    if not is_above(me.id, ind["created_by"], ctx.members):
+        return False
+    live = ctx.conn.execute("SELECT COUNT(*) FROM pos WHERE indent_id=? AND status<>'cancelled'", (ind["id"],)).fetchone()[0]
+    moved = ctx.conn.execute("SELECT COALESCE(SUM(dispatched+received),0) FROM indent_items WHERE indent_id=?", (ind["id"],)).fetchone()[0]
+    return live == 0 and moved == 0
+
+
+def cancel_approved(ctx: Ctx, indent_id: str, remarks: str) -> dict:
+    ind = load(ctx, indent_id)
+    if ind["status"] not in LIVE_INDENT:
+        raise RuleError("Only an approved indent can be cancelled")
+    if not ctx.me.can(model.INDENT_APPROVE) or ind["created_by"] == ctx.id or not is_above(ctx.id, ind["created_by"], ctx.members):
+        raise Forbidden("Only the manager above the person who raised this indent can cancel it")
+    if not clean(remarks):
+        raise RuleError("Remarks are required to cancel an indent")
+    if not can_cancel_approved(ctx, ind):
+        raise RuleError("This indent already has an order or material against it. Cancel the orders and deal with the material first, or ask procurement to close it short.")
+    ctx.conn.execute("UPDATE indents SET status='cancelled', waiting_on=NULL, last_remarks=?, updated_at=? WHERE id=?", (clean(remarks), now(), indent_id))
+    add_involved(ctx.conn, "indents", indent_id, ctx.id)
+    log(ctx.conn, "indent", indent_id, ctx.id, "Cancelled", clean(remarks))
+    buyers = [ind["assigned_to"]] if ind["assigned_to"] else [m.id for m in ctx.members.values() if m.can(model.PO_CLOSE)]
+    notify(ctx.conn, [ind["created_by"]] + json_list(ind["escalated_by"]) + buyers, "Indent %s was cancelled by %s: %s" % (ind["number"], ctx.me.name, clean(remarks)),
+           "#/indents/" + indent_id, skip=ctx.id)
+    emit(ctx, "indent.cancelled", "indent", indent_id, ctx.id, ctx.company_id, number=ind["number"])
+    return load(ctx, indent_id)
 
 
 def take_over(ctx: Ctx, indent_id: str, remarks: str) -> dict:

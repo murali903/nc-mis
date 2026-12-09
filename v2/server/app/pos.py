@@ -344,6 +344,17 @@ def reject(ctx: Ctx, po_id: str, remarks: str) -> dict:
     return load(ctx, po_id)
 
 
+def return_for_correction(ctx: Ctx, po_id: str, remarks: str) -> dict:
+    """The approver sends the order back to its raiser to correct (rate, quantity, vendor, terms), then it comes up again."""
+    po, _ = _prelude(ctx, po_id, remarks, "return")
+    ctx.conn.execute("UPDATE pos SET status='draft', waiting_on=NULL, last_remarks=?, updated_at=? WHERE id=?", (clean(remarks), now(), po_id))
+    add_involved(ctx.conn, "pos", po_id, ctx.id)
+    log(ctx.conn, "po", po_id, ctx.id, "Returned for correction", clean(remarks))
+    notify(ctx.conn, [po["created_by"]] + json_list(po["escalated_by"]), "PO %s was returned for correction by %s: %s" % (po["number"], ctx.me.name, clean(remarks)), "#/pos/" + po_id, skip=ctx.id)
+    emit(ctx, "po.returned", "po", po_id, ctx.id, ctx.company_id, number=po["number"])
+    return load(ctx, po_id)
+
+
 def escalate(ctx: Ctx, po_id: str, remarks: str) -> dict:
     po = load(ctx, po_id)
     if po["status"] != "pending_approval" or po["waiting_on"] != ctx.id:
