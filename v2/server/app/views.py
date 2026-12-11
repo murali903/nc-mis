@@ -336,6 +336,9 @@ def po_detail(ctx: Ctx, po_id: str) -> dict:
         x["line_total"] = float(po_svc.line_total(x).quantize(Decimal("0.01"))) if show else None
         if not show:
             x["rate"] = x["gst_pct"] = None
+    asked = {r["id"]: r["description"] for r in db.rows(ctx.conn, "SELECT id, description FROM indent_items WHERE indent_id=?", (p["indent_id"],))} if p["indent_id"] else {}
+    for x in its:
+        x["indent_description"] = asked.get(x["indent_item_id"])
     out["items"] = its
     sub = sum((num(x["quantity"]) * num(x["rate"]) for x in db.rows(ctx.conn, "SELECT quantity, rate FROM po_items WHERE po_id=?", (po_id,))), Decimal(0))
     out.update({"remarks": p["remarks"], "terms": json.loads(p["terms"] or "{}"), "quotation_declaration": p["quotation_declaration"],
@@ -346,6 +349,9 @@ def po_detail(ctx: Ctx, po_id: str) -> dict:
     out["company"] = db.row(ctx.conn, "SELECT * FROM companies WHERE id=?", (ctx.company_id,))
     out["office_id"] = p["office_id"]
     out["issuing_office"] = db.row(ctx.conn, "SELECT * FROM offices WHERE id=?", (p["office_id"],))
+    from . import pdfdocs
+    out.update(pdfdocs.po_parties(ctx.conn, out))
+    out["signatories"] = pdfdocs.po_signatories(ctx, out)
     out["version"] = p["updated_at"]
     out["documents"] = documents(ctx, "po", po_id)
     out["timeline"] = timeline(ctx, "po", po_id)

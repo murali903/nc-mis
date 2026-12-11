@@ -627,6 +627,28 @@ class Journey(unittest.TestCase):
         # ... while site staff still do not
         self.assertIsNone(self.call("site1", "GET", "/pos/" + q["id"]).json()["total"]) if self.call("site1", "GET", "/pos/" + q["id"], ok=False).status_code == 200 else None
 
+    def test_28_po_print_details(self):
+        i = self.approved_indent(items=[{"description": "ZZ wire", "unit": "kg", "quantity": 8}])
+        line = i["items"][0]["id"]
+        p = self.call("proc", "POST", "/pos", json={"indent_id": i["id"], "vendor_id": self.vendor(), "delivery_date": soon(), "remarks": "INTERNAL-NOTE-ZZ", "quotation_declaration": "Rate contract",
+                      "items": [{"indent_item_id": line, "description": "GI binding wire 18 SWG", "unit": "kg", "quantity": 8, "rate": 90, "gst_pct": 18}]}).json()
+        p = self.call("proc", "POST", "/pos/%s/issue" % p["id"]).json()
+        self.assertEqual((p["items"][0]["description"], p["items"][0]["indent_description"]), ("GI binding wire 18 SWG", "ZZ wire"))
+        self.assertTrue(any("GSTIN" in x for x in p["bill_to"]["lines"]))
+        self.assertTrue(any("GSTIN" in x for x in p["ship_to"]["lines"]))
+        names = {x["title"]: x for x in p["signatories"]}
+        self.assertEqual(names["Project Manager"]["name"], "Project Manager")
+        self.assertTrue(names["Project Manager"]["at"])
+        self.assertEqual(names["Managing Director"]["name"], "Managing Director")
+        self.assertIsNone(names["Managing Director"]["at"])        # named, not signed: the MD did not act
+        from pypdf import PdfReader
+        for who in ("proc", "site1"):
+            r = self.call(who, "GET", "/pdf/po/" + p["id"])
+            text = " ".join(pg.extract_text() for pg in PdfReader(io.BytesIO(r.content)).pages)
+            for want in ("BILL TO", "SHIP TO", "GSTIN", "GI binding wire", "Managing Director", "Project Manager", "Procurement Manager"):
+                self.assertIn(want, text, who)
+            self.assertNotIn("INTERNAL-NOTE-ZZ", text)
+
     def test_23_ticket_and_retry(self):
         self.assertEqual(self.c.get("/api/lookups?token=" + self.as_("md")["Authorization"][7:]).status_code, 403)
         i = self.indent(items=[{"description": "ZZ ticket", "unit": "no", "quantity": 1}])

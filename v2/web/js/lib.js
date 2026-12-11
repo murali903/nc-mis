@@ -546,7 +546,9 @@ export function rowsEditor({ columns, rows, blank, onChange, footer, canAdd = tr
         const set = () => { r[c.key] = c.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : el.value; refresh(); onChange && onChange(rows); };
         el.addEventListener(c.type === 'select' ? 'change' : 'input', set);
         if (c.key === 'description' && c.catalogue) el.addEventListener('change', () => { const u = CAT.get(String(el.value).toLowerCase()); if (u && !r.unit) { r.unit = u; draw(); onChange && onChange(rows); } });
-        td.append(el); return td;
+        td.append(el);
+        if (c.sub) td.append(h('div', { class: 'cell-sub' }, c.sub(r)));
+        return td;
       }),
       h('td', { class: 'rm' }, canRemove(r) && rows.length > 1 ? h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remove row ' + (i + 1), onclick: () => { rows.splice(i, 1); draw(); onChange && onChange(rows); } }, icon('trash', 16)) : null))));
     refresh();

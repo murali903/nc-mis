@@ -166,6 +166,74 @@ def office_lines(co: dict, o: dict) -> list[str]:
     return out
 
 
+def po_parties(conn, p: dict) -> dict:
+    """Bill to (the office the PO is issued from) and ship to (the delivery site), each with the GSTIN of its state."""
+    co, o, s = p["company"], p["issuing_office"] or {}, p["site_detail"]
+    so = _site_office(conn, p["site_id"])
+    gstin = so.get("gstin") or co.get("gstin")
+    ship = [x for x in (s.get("location"), so.get("state")) if x]
+    return {"bill_to": {"name": co.get("name") or "", "lines": office_lines(co, o)},
+            "ship_to": {"name": "%s (%s)" % (s["name"], s["code"]), "lines": ship + (["GSTIN " + gstin] if gstin else [])}}
+
+
+def po_signatories(ctx: Ctx, p: dict) -> list[dict]:
+    """The names a PO prints: who prepared it, the project manager, the procurement manager and the MD.
+    A time is given only to someone who actually acted on this order or its indent; the others are named, not signed."""
+    pid = p["id"]
+    acted = []   # (member id, when), newest last
+    for etype, eid, starts in (("indent", p.get("indent_id"), ("Approved",)), ("po", pid, ("Draft created", "Submitted", "Approved", "Issued"))):
+        if eid:
+            acted += [(t["actor_id"], t["at"]) for t in db.rows(ctx.conn, "SELECT at, actor_id, action FROM timeline WHERE entity_type=? AND entity_id=? ORDER BY id", (etype, eid))
+                      if t["action"].startswith(starts)]
+    people = db.rows(ctx.conn, "SELECT m.id, m.name, m.role_key, m.active, r.name role FROM members m LEFT JOIN roles r ON r.company_id=m.company_id AND r.key=m.role_key "
+                     "WHERE m.company_id=? ORDER BY m.name", (ctx.company_id,))
+    by_id = {m["id"]: m for m in people}
+    at_site = {r["member_id"] for r in db.rows(ctx.conn, "SELECT member_id FROM member_sites WHERE site_id=?", (p["site_id"],))}
+
+    def slot(title, m, at):
+        return {"title": title, "name": m["name"] if m else "", "role": (m["role"] or "") if m else "", "at": at}
+
+    maker = db.row(ctx.conn, "SELECT created_by, created_at FROM pos WHERE id=?", (pid,))
+    out = [slot("Prepared by", by_id.get(maker["created_by"]), maker["created_at"])]
+    for title, key in (("Project Manager", "project_manager"), ("Procurement Manager", "procurement_manager"), ("Managing Director", "md")):
+        hit = next(((by_id[who], at) for who, at in reversed(acted) if who in by_id and by_id[who]["role_key"] == key), None)
+        if not hit:
+            holders = [m for m in people if m["role_key"] == key and m["active"]]
+            if key == "project_manager":
+                holders = [m for m in holders if m["id"] in at_site] or holders
+            hit = (holders[0], None) if len(holders) == 1 else (None, None)
+        out.append(slot(title, hit[0], hit[1]))
+    return out
+
+
+def _both(left: Table, right: Table) -> Table:
+    """Two boxes side by side, lined up with the full-width tables above and below."""
+    t = _pair(left, right)
+    t.hAlign = "CENTER"
+    return t
+
+
+def _po_parties_block(p: dict) -> Table:
+    def box(label, who, width):
+        rows = [[P(label.upper(), "label")], [P(who["name"], "bold")]] + [[P(x, "small")] for x in who["lines"]]
+        t = Table(rows, colWidths=[width])
+        t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, LINE), ("BACKGROUND", (0, 0), (-1, 0), HEAD), ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                               ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
+        return t
+    return _both(box("Bill to", p["bill_to"], W / 2 - 2 * mm), box("Ship to", p["ship_to"], W / 2 - 2 * mm))
+
+
+def _po_signature_block(slots: list[dict]) -> Table:
+    top, bottom = [], []
+    for s in slots:
+        top.append([Paragraph(esc(s["name"]), SIGN), Paragraph("Signed " + fdatetime(s["at"]), S["small"])] if s["at"] else "")
+        bottom.append(Paragraph("<b>%s</b><br/>%s" % (esc(s["title"]), esc(s["name"])), S["small"]))
+    t = Table([top, bottom], colWidths=[W / len(slots)] * len(slots), rowHeights=[17 * mm, None])
+    t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, LINE), ("LINEAFTER", (0, 0), (-2, -1), 0.6, LINE), ("LINEABOVE", (0, 1), (-1, 1), 0.4, LINE),
+                           ("VALIGN", (0, 0), (-1, 0), "BOTTOM"), ("VALIGN", (0, 1), (-1, 1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 5)]))
+    return t
+
+
 def gst_kind(office: dict | None, vendor: dict | None) -> str:
     """Same state for the issuing office and the vendor: CGST and SGST. Different states: IGST. Unknown: plain GST."""
     a, b = ((office or {}).get("gstin") or "")[:2], ((vendor or {}).get("gstin") or "")[:2]
@@ -318,10 +386,9 @@ def po_pdf(ctx: Ctx, po_id: str) -> tuple[bytes, str]:
     if p["total"] is None:
         return _po_delivery_copy(ctx, p, co, s)
     story = [_po_header(co, p["issuing_office"]), P("PURCHASE ORDER", "title"),
-             _pair(_box("Order", [("PO no.", p["number"]), ("Date", fdate(p["issued_at"] or p["created_at"])), ("Indent", p["indent_number"]), ("Delivery by", fdate(p["delivery_date"]))], W / 2 - 2 * mm),
-                   _box("Deliver to", [("Site", s["name"]), ("Location", s["location"]), ("Office", s["office_name"])], W / 2 - 2 * mm)),
-             Spacer(1, 3 * mm),
-             _box("Vendor", [("Name", v.get("name")), ("GSTIN", v.get("gstin")), ("Contact", ", ".join(x for x in (v.get("contact"), v.get("phone")) if x)), ("Address", v.get("address"))], W),
+             _both(_box("Order", [("PO no.", p["number"]), ("Date", fdate(p["issued_at"] or p["created_at"])), ("Indent", p["indent_number"]), ("Delivery by", fdate(p["delivery_date"]))], W / 2 - 2 * mm),
+                   _box("Vendor", [("Name", v.get("name")), ("GSTIN", v.get("gstin") or "Not on record"), ("Contact", ", ".join(x for x in (v.get("contact"), v.get("phone")) if x)), ("Address", v.get("address"))], W / 2 - 2 * mm)),
+             Spacer(1, 3 * mm), _po_parties_block(p),
              Spacer(1, 5 * mm)]
     rows, sub, gst_total = [], Decimal(0), Decimal(0)
     for i, x in enumerate(p["items"], 1):
@@ -340,22 +407,20 @@ def po_pdf(ctx: Ctx, po_id: str) -> tuple[bytes, str]:
     tot = Table([[P("Sub total", "body"), P(inr(sub), "body")]] + tax_rows + [[P("Total (Rs.)", "bold"), P(inr(sub + gst_total), "bold")]], colWidths=[W - 40 * mm, 40 * mm])
     tot.setStyle(TableStyle([("ALIGN", (1, 0), (1, -1), "RIGHT"), ("LINEABOVE", (0, 2), (-1, 2), 0.8, INK), ("BOX", (0, 0), (-1, -1), 0.5, LINE), ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
     story += [tot, Spacer(1, 3 * mm), P("Amount in words: " + rupees_in_words(sub + gst_total), "bold"), Spacer(1, 4 * mm)]
-    terms = [("Payment", p["terms"].get("payment")), ("Delivery", p["terms"].get("delivery")), ("Freight", p["terms"].get("freight")), ("Warranty", p["terms"].get("warranty")), ("Other", p["terms"].get("notes")), ("Remarks", p["remarks"])]
+    terms = [("Payment", p["terms"].get("payment")), ("Delivery", p["terms"].get("delivery")), ("Freight", p["terms"].get("freight")), ("Warranty", p["terms"].get("warranty")), ("Other", p["terms"].get("notes"))]
     story.append(_box("Terms and conditions", [(k, x) for k, x in terms if x], W))
-    story += [Spacer(1, 14 * mm), KeepTogether(_signatures([("Prepared by", signer(ctx, "po", po_id, "Draft created", fallback_id=db.row(ctx.conn, "SELECT created_by FROM pos WHERE id=?", (po_id,))["created_by"])),
-                                                    ("Approved by", signer(ctx, "po", po_id, "Approved")),
-                                                    ("Issued by (Authorised signatory)", signer(ctx, "po", po_id, "Issued"))]))]
+    story += [Spacer(1, 6 * mm), KeepTogether(_po_signature_block(p["signatories"]))]
     return _build("PO " + p["number"], story, "%s  |  %s" % (p["number"], _stamp())), p["number"]
 
 
 def _po_delivery_copy(ctx: Ctx, p: dict, co: dict, s: dict) -> tuple[bytes, str]:
     """For people who may not see rates: what is coming and where, with no money on it at all."""
     story = [_po_header(co, p["issuing_office"]), P("PURCHASE ORDER: DELIVERY COPY", "title"),
-             _pair(_box("Order", [("PO no.", p["number"]), ("Date", fdate(p["issued_at"] or p["created_at"])), ("Indent", p["indent_number"]), ("Delivery by", fdate(p["delivery_date"]))], W / 2 - 2 * mm),
-                   _box("Deliver to", [("Site", s["name"]), ("Location", s["location"]), ("Office", s["office_name"])], W / 2 - 2 * mm)),
-             Spacer(1, 3 * mm), _box("Vendor", [("Name", p["vendor"])], W), Spacer(1, 5 * mm)]
+             _box("Order", [("PO no.", p["number"]), ("Date", fdate(p["issued_at"] or p["created_at"])), ("Indent", p["indent_number"]), ("Delivery by", fdate(p["delivery_date"]))], W),
+             Spacer(1, 3 * mm), _po_parties_block(p), Spacer(1, 3 * mm), _box("Vendor", [("Name", p["vendor"])], W), Spacer(1, 5 * mm)]
     rows = [[str(i), x["description"], x["unit"], num(Decimal(str(x["quantity"]))), num(Decimal(str(x["received"] or 0)))] for i, x in enumerate(p["items"], 1)]
     story.append(_table([("Sr", False), ("Description", False), ("Unit", False), ("Ordered", True), ("Received", True)], rows, [9 * mm, W - 83 * mm, 18 * mm, 28 * mm, 28 * mm]))
+    story += [Spacer(1, 10 * mm), KeepTogether(_po_signature_block(p["signatories"]))]
     story += [Spacer(1, 3 * mm), P("This copy is for receiving the material at site. Prices are on the vendor's copy only.", "small")]
     return _build("PO " + p["number"], story, "%s  |  delivery copy  |  %s" % (p["number"], _stamp())), p["number"]
 

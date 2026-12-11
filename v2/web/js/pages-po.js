@@ -30,7 +30,7 @@ async function form({ id, query }) {
   const v = S.lookups.vendors.filter((x) => x.active || (po && x.id === po.vendor_id));
   const vendor = select([['', 'Select a vendor']].concat(v.map((x) => [x.id, x.name])), po ? po.vendor_id || '' : '');
   const date = h('input', { type: 'date', value: po ? po.delivery_date || '' : '' });
-  const remarks = h('textarea', { rows: 2, placeholder: 'Delivery instructions, special conditions, anything the approver should know' }); remarks.value = po ? po.remarks || '' : '';
+  const remarks = h('textarea', { rows: 2, placeholder: 'Anything the approver should know. Instructions for the vendor go in the terms.' }); remarks.value = po ? po.remarks || '' : '';
   const decl = h('textarea', { rows: 2, placeholder: 'Only if there is no quotation: say why' }); decl.value = po ? po.quotation_declaration || '' : '';
   const reason = h('textarea', { rows: 2, placeholder: 'Why is this being bought without an indent' }); reason.value = po ? po.no_indent_reason || '' : '';
   // The office the PO is issued from: its address and GSTIN print on the PO. It follows the site until changed by hand.
@@ -58,7 +58,7 @@ async function form({ id, query }) {
     rows = ind.items.map((x) => {
       const mine = existing.get(x.id);
       const room = x.open_to_order + (mine ? mine.quantity : 0);
-      return { indent_item_id: x.id, description: x.description, unit: x.unit, asked: x.quantity, room, include: mine ? true : x.open_to_order > 0 && !po, quantity: mine ? mine.quantity : (x.open_to_order || ''), rate: mine ? mine.rate : '', gst_pct: mine ? mine.gst_pct : gstDefault, over_reason: mine ? mine.over_reason || '' : '' };
+      return { indent_item_id: x.id, asked_as: x.description, description: mine ? mine.description : x.description, unit: x.unit, asked: x.quantity, room, include: mine ? true : x.open_to_order > 0 && !po, quantity: mine ? mine.quantity : (x.open_to_order || ''), rate: mine ? mine.rate : '', gst_pct: mine ? mine.gst_pct : gstDefault, over_reason: mine ? mine.over_reason || '' : '' };
     });
   } else {
     rows = po && po.items.length ? po.items.map((x) => ({ description: x.description, unit: x.unit, quantity: x.quantity, rate: x.rate, gst_pct: x.gst_pct })) : [{ description: '', unit: '', quantity: '', rate: '', gst_pct: gstDefault }];
@@ -78,7 +78,7 @@ async function form({ id, query }) {
   };
   const cols = ind ? [
     { label: 'Use', static: (r) => { const c = h('input', { type: 'checkbox', checked: r.include, 'aria-label': 'Include ' + r.description, onchange: () => { r.include = c.checked; ed.redraw(); } }); return c; }, width: '48px' },
-    { key: 'description', label: 'Material', static: (r) => h('div', null, r.description, h('div', { class: 'cell-sub' }, 'Asked ' + num(r.asked) + ' ' + r.unit + ', open ' + num(r.room))) },
+    { key: 'description', label: 'Material (name on the PO)', width: '34%', locked: (r) => !r.include, sub: (r) => 'Indent: ' + r.asked_as + '. Asked ' + num(r.asked) + ' ' + r.unit + ', open ' + num(r.room) },
     { key: 'quantity', label: 'Quantity', type: 'number', cls: 'num', width: '100px', locked: (r) => !r.include },
     { key: 'unit', label: 'Unit', static: (r) => r.unit, width: '60px' },
     { key: 'rate', label: 'Rate (Rs.)', type: 'number', cls: 'num', width: '110px', locked: (r) => !r.include },
@@ -120,7 +120,7 @@ async function form({ id, query }) {
       ind ? null : field('Delivery site', siteSel, { required: true }),
       po && po.number ? field('Issued from', h('div', null, officeSel.selectedOptions[0] ? officeSel.selectedOptions[0].textContent : ''), { hint: 'Fixed once the PO has a number' })
         : h('div', null, field('Issued from', officeSel, { hint: 'Its address and GSTIN print on the PO' }), officePreview), ind ? null : h('div', { class: 'wide' }, field('Reason for buying without an indent', reason, { required: true })),
-      h('div', { class: 'wide' }, field('Remarks', remarks, { required: true })))),
+      h('div', { class: 'wide' }, field('Remarks', remarks, { required: true, hint: 'For approvers only. Not printed on the PO.' })))),
     section('Items', overWrap, ed.node),
     section('Terms', h('div', { class: 'form-grid' }, TERMS.map(([k, label, opts]) => [h('datalist', { id: 'terms-' + k }, opts.map((o) => h('option', { value: o }))), field(label, terms[k])]), h('div', { class: 'wide' }, field('Other terms', notes)))),
     section('Quotation', h('p', { class: 'muted' }, 'Attach the vendor\'s quotation and any comparison (PDF or image), or explain here why there is none.'), po ? null : picker.node, field('Reason there is no quotation', decl)),
@@ -170,7 +170,7 @@ async function detail({ id }) {
   if (p.status === 'draft' && p.last_remarks) body.push(h('div', { class: 'callout warn' }, icon('alert'), h('div', null, h('b', null, 'Sent back: '), p.last_remarks)));
   const money = p.total != null;
   const table = h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', null, h('tr', null, ['#', 'Material', 'Unit', 'Quantity', ...(money ? ['Rate', 'GST', 'Amount'] : []), 'Received'].map((t, k) => h('th', { class: k >= 3 ? 'num' : '' }, t)))),
-    h('tbody', null, p.items.map((x) => h('tr', null, h('td', null, x.line_no), h('td', null, x.description, x.over_reason ? h('div', { class: 'cell-sub' }, 'More than asked: ' + x.over_reason) : null), h('td', null, x.unit), h('td', { class: 'num' }, num(x.quantity)),
+    h('tbody', null, p.items.map((x) => h('tr', null, h('td', null, x.line_no), h('td', null, x.description, x.indent_description && x.indent_description !== x.description ? h('div', { class: 'cell-sub' }, 'On the indent: ' + x.indent_description) : null, x.over_reason ? h('div', { class: 'cell-sub' }, 'More than asked: ' + x.over_reason) : null), h('td', null, x.unit), h('td', { class: 'num' }, num(x.quantity)),
       money ? [h('td', { class: 'num' }, inr(x.rate)), h('td', { class: 'num' }, num(x.gst_pct) + '%'), h('td', { class: 'num' }, inr(x.line_total))] : null, h('td', { class: 'num' }, num(x.received), (x.damaged || x.rejected) ? h('div', { class: 'cell-sub' }, [x.damaged ? num(x.damaged) + ' damaged' : null, x.rejected ? num(x.rejected) + ' rejected' : null].filter(Boolean).join(', ') + ', not counted') : null)))),
     money ? h('tfoot', null, h('tr', null, h('td', { colspan: 6, class: 'right' }, 'Subtotal'), h('td', { class: 'num' }, inr(p.subtotal)), h('td')), h('tr', null, h('td', { colspan: 6, class: 'right' }, 'Total including GST'), h('td', { class: 'num' }, inr(p.total)), h('td'))) : null));
   const termRows = Object.entries(p.terms || {}).map(([k, v]) => [({ payment: 'Payment', delivery: 'Delivery', freight: 'Freight', warranty: 'Warranty', notes: 'Other' })[k] || k, v]);
@@ -228,7 +228,7 @@ function taxRows(o, v, tot) {
 async function printView({ id }) {
   const p = await GET('/pos/' + id);
   if (p.status === 'draft') throw new Error('A draft has no printed form yet');
-  const co = p.company, s = p.site_detail, v = p.vendor_detail || {}, o = p.issuing_office || {};
+  const co = p.company, v = p.vendor_detail || {}, o = p.issuing_office || {};
   const sub = (x) => Number(x.quantity) * Number(x.rate);
   const gst = p.items.map((x) => ({ pct: x.gst_pct, amt: sub(x) * x.gst_pct / 100 }));
   const gstTot = gst.reduce((a, g) => a + g.amt, 0);
@@ -241,14 +241,14 @@ async function printView({ id }) {
           h('div', { class: 'addr' }, [[o.city, o.pincode].filter(Boolean).join(' '), o.state].filter(Boolean).join(', ')),
           h('div', { class: 'addr' }, 'GSTIN ' + (o.gstin || co.gstin || '') + (co.pan ? ' · PAN ' + co.pan : '')), h('div', { class: 'addr' }, [o.phone || co.phone, o.email || co.email].filter(Boolean).join(' · '))), h('img', { src: 'img/navya-logo.png', alt: 'Navya Constructions' })),
       h('h2', null, 'PURCHASE ORDER'),
-      h('div', { class: 'two' }, h('div', { class: 'box' }, h('h5', null, 'Order'), h('div', null, h('b', null, 'PO No: '), p.number), h('div', null, h('b', null, 'Date: '), fdate(p.issued_at || p.created_at)), p.indent_number ? h('div', null, h('b', null, 'Indent: '), p.indent_number) : null, h('div', null, h('b', null, 'Delivery by: '), fdate(p.delivery_date))),
-        h('div', { class: 'box' }, h('h5', null, 'Deliver to'), h('div', null, h('b', null, s.name)), h('div', null, s.location || ''))),
-      h('div', { class: 'box', style: 'margin-bottom:12px' }, h('h5', null, 'Vendor'), h('div', null, h('b', null, p.vendor)), h('div', null, v.address || ''), h('div', null, [v.gstin ? 'GSTIN ' + v.gstin : '', v.phone ? 'Phone ' + v.phone : ''].filter(Boolean).join(' · '))),
+      h('div', { class: 'box', style: 'margin-bottom:12px' }, h('h5', null, 'Order'), h('div', null, h('b', null, 'PO No: '), p.number), h('div', null, h('b', null, 'Date: '), fdate(p.issued_at || p.created_at)), p.indent_number ? h('div', null, h('b', null, 'Indent: '), p.indent_number) : null, h('div', null, h('b', null, 'Delivery by: '), fdate(p.delivery_date))),
+      h('div', { class: 'two' }, [['Bill to', p.bill_to], ['Ship to', p.ship_to]].map(([t, w]) => h('div', { class: 'box' }, h('h5', null, t), h('div', null, h('b', null, w.name)), w.lines.map((l) => h('div', null, l))))),
+      h('div', { class: 'box', style: 'margin-bottom:12px' }, h('h5', null, 'Vendor'), h('div', null, h('b', null, p.vendor)), h('div', null, v.address || ''), h('div', null, ['GSTIN ' + (v.gstin || 'not on record'), v.phone ? 'Phone ' + v.phone : ''].filter(Boolean).join(' · '))),
       h('table', null, h('thead', null, h('tr', null, ['Sr', 'Description', 'Unit', 'Qty', 'Rate', 'GST %', 'Amount'].map((t, k) => h('th', { class: k >= 3 ? 'n' : '' }, t)))),
         h('tbody', null, p.items.map((x, k) => h('tr', null, h('td', null, k + 1), h('td', null, x.description), h('td', null, x.unit), h('td', { class: 'n' }, num(x.quantity)), h('td', { class: 'n' }, num(x.rate)), h('td', { class: 'n' }, num(x.gst_pct)), h('td', { class: 'n' }, num(sub(x).toFixed(2))))),
           h('tr', null, h('td', { colspan: 6, class: 'n' }, 'Sub total'), h('td', { class: 'n' }, inr(p.subtotal).replace('Rs. ', ''))), ...taxRows(o, v, gstTot).map(([l, a]) => h('tr', null, h('td', { colspan: 6, class: 'n' }, l), h('td', { class: 'n' }, a.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })))),
           h('tr', null, h('td', { colspan: 6, class: 'n' }, h('b', null, 'Total')), h('td', { class: 'n' }, h('b', null, inr(p.total).replace('Rs. ', '')))))),
       h('p', null, h('b', null, 'Amount in words: '), words(p.total)),
-      h('div', { class: 'box' }, h('h5', null, 'Terms and conditions'), T('payment', 'Payment'), T('delivery', 'Delivery'), T('freight', 'Freight'), T('warranty', 'Warranty'), T('notes', 'Other'), p.remarks ? h('div', null, h('b', null, 'Remarks: '), p.remarks) : null),
-      h('div', { class: 'sign' }, h('div', null, 'Prepared by ' + p.creator), h('div', null, 'Authorised signatory'), h('div', null, 'Vendor acceptance'))));
+      h('div', { class: 'box' }, h('h5', null, 'Terms and conditions'), T('payment', 'Payment'), T('delivery', 'Delivery'), T('freight', 'Freight'), T('warranty', 'Warranty'), T('notes', 'Other')),
+      h('div', { class: 'sign' }, p.signatories.map((x) => h('div', null, h('b', null, x.title), h('br'), x.name, x.at ? h('div', { class: 'small' }, 'Signed ' + fdatetime(x.at)) : null)), h('div', null, h('b', null, 'Vendor acceptance')))));
 }
