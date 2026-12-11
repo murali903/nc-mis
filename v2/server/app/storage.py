@@ -21,6 +21,8 @@ import urllib.request
 from . import db
 
 BUCKET = os.environ.get("MIS_STORAGE_BUCKET", "mis-files")
+if db.PREVIEW and BUCKET == "mis-files":
+    BUCKET = "mis-files-dev"
 TIMEOUT = 30
 
 

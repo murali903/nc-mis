@@ -33,6 +33,11 @@ _load_env_file()
 DATABASE_URL = os.environ.get("MIS_DATABASE_URL", "").strip()
 PG_SCHEMA = os.environ.get("MIS_PG_SCHEMA", "mis")
 USE_PG = bool(DATABASE_URL)
+# A Vercel preview (the dev branch) must never touch the data the team works in, even if it was given the same
+# database settings as the live site.
+PREVIEW = os.environ.get("VERCEL_ENV") == "preview"
+if PREVIEW and PG_SCHEMA == "mis":
+    PG_SCHEMA = "mis_dev"
 # On Vercel the code folder is read-only and only /tmp can be written to.
 SERVERLESS = bool(os.environ.get("VERCEL"))
 # Supabase's session pooler (port 5432) allows only a handful of clients, and every idle serverless instance

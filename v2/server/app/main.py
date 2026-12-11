@@ -24,6 +24,17 @@ ALLOWED = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".heic", ".doc", ".docx", "
 app = FastAPI(title="Navya Procure", docs_url="/api/docs", openapi_url="/api/openapi.json")
 
 
+def _seed_preview(conn):
+    """An empty test (preview) database gets sample sites, logins and records, with the password set for previews."""
+    password = os.environ.get("MIS_SEED_PASSWORD")
+    if not (db.PREVIEW and password) or conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0]:
+        return
+    from . import seed
+    with db.tx(conn):
+        seed.structure(conn, password)
+    seed.demo(conn)
+
+
 @app.on_event("startup")
 def _prepare_database():
     conn = db.connect()
@@ -32,6 +43,7 @@ def _prepare_database():
         with db.tx(conn):
             from . import seed
             seed.fill_office_addresses(conn)
+        _seed_preview(conn)
     finally:
         conn.close()
     try:

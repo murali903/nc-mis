@@ -157,9 +157,9 @@ def demo(conn) -> None:
             "lines": [{"po_item_id": p1i["id"], "quantity": 60}]}))
 
     # 2. steel above the procurement manager's limit goes to the MD
-    p2 = do("clerk1@navyacon.com", lambda c: pos.save_draft(c, {"indent_id": i1["id"], "vendor_id": vend("Steel"), "delivery_date": soon(7), "remarks": "Fe500D, mill test certificates with each lot",
+    p2 = do("proc@navyacon.com", lambda c: pos.save_draft(c, {"indent_id": i1["id"], "vendor_id": vend("Steel"), "delivery_date": soon(7), "remarks": "Fe500D, mill test certificates with each lot",
             "quotation_declaration": "Quoted by phone, written quote to follow", "items": [{"indent_item_id": its["TMT bar Fe500D 12 mm"], "quantity": 2500, "rate": 64, "gst_pct": 18}]}))
-    do("clerk1@navyacon.com", lambda c: pos.submit(c, p2["id"]))
+    do("proc@navyacon.com", lambda c: pos.submit(c, p2["id"]))
 
     # 3. waiting on the project manager
     i2 = do("site2@navyacon.com", lambda c: indents.save_draft(c, {"site_id": site("KPH"), "required_date": soon(14), "purpose": "Electrical conduit, block C",
