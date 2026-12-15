@@ -141,11 +141,11 @@ async function detail({ id }) {
   if (has('cancel')) buttons.push(h('button', { class: 'btn danger', onclick: withRemarks('cancel', { title: 'Cancel indent ' + i.number, label: 'Why it is being cancelled', hint: 'Nothing has been ordered or sent against it. ' + i.creator + ' and procurement are told.', confirm: 'Cancel indent', danger: true }, 'Indent cancelled') }, icon('xc', 16), 'Cancel indent'));
   if (has('return')) buttons.push(h('button', { class: 'btn', onclick: withRemarks('return', { title: 'Return for revision', label: 'What should be corrected', confirm: 'Return to ' + i.creator }, 'Returned for revision') }, icon('undo', 16), 'Return'));
   if (has('reject')) buttons.push(h('button', { class: 'btn danger', onclick: withRemarks('reject', { title: 'Reject indent', label: 'Reason for rejecting', confirm: 'Reject', danger: true }, 'Indent rejected') }, icon('xc', 16), 'Reject'));
-  if (has('escalate')) buttons.push(h('button', { class: 'btn', onclick: withRemarks('escalate', { title: 'Escalate indent', label: 'Why are you escalating', hint: 'It goes to the next person above you who can decide it, and you are told the outcome.', confirm: 'Escalate' }, 'Escalated') }, icon('up', 16), 'Escalate'));
+  if (has('escalate')) buttons.push(h('button', { class: 'btn', onclick: withRemarks('escalate', { title: 'Escalate indent', label: 'Why are you escalating', hint: 'It goes to the next person above you who can decide it, and you are told the outcome.', confirm: 'Escalate' }, 'Escalated') }, icon('up', 16), i.status === 'pending_approval' && !can('po.approve') ? 'Refer to MD' : 'Escalate'));
   if (has('take_over')) buttons.push(h('button', { class: 'btn', onclick: withRemarks('take-over', { title: 'Take over this decision', label: 'Why are you taking this over', hint: 'It is waiting on ' + i.waiting_on_name + '. The takeover is recorded.', confirm: 'Take over' }, 'You now hold this indent') }, icon('usercheck', 16), 'Take over'));
-  if (has('assign')) buttons.push(h('button', { class: 'btn', onclick: () => assignDialog(i, refresh) }, icon('user', 16), can('po.close') ? 'Assign to a buyer' : 'Take this indent'));
+  if (has('assign')) buttons.push(h('button', { class: 'btn', onclick: () => assignDialog(i, refresh) }, icon('user', 16), can('po.close') ? 'Assign or buy locally' : 'Take this indent'));
   if (has('create_po')) buttons.push(h('a', { class: 'btn primary', href: '#/pos/new?indent=' + id }, icon('cart', 16), 'Create purchase order'));
-  if (has('dispatch')) buttons.push(h('button', { class: 'btn', onclick: () => dispatchDialog(i, refresh) }, icon('truck', 16), 'Send without a PO'));
+  if (has('dispatch')) buttons.push(h('button', { class: 'btn', onclick: () => dispatchDialog(i, refresh) }, icon('truck', 16), can('po.create') ? 'Send without a PO' : 'Bought: send to stores'));
   if (has('receive')) buttons.push(h('a', { class: 'btn primary', href: '#/receipts/new/dispatch/' + id }, icon('package', 16), 'Receive material'));
   if (has('close_short')) buttons.push(h('button', { class: 'btn danger', onclick: withRemarks('close-short', { title: 'Close short', label: 'Why the balance will not be supplied', hint: 'Every item not yet received is closed short and the indent completes.', confirm: 'Close short', danger: true }, 'Closed short') }, 'Close short'));
 
@@ -186,7 +186,7 @@ async function detail({ id }) {
 
 function assignDialog(i, done) {
   const canPick = can('po.close');
-  const sel = select(S.lookups.buyers.map((b) => [b.id, b.name]), S.me.id);
+  const sel = select(S.lookups.buyers.map((b) => [b.id, b.local ? b.name + ' (local purchase)' : b.name]), S.me.id);
   const m = modal({ title: canPick ? 'Assign indent ' + i.number : 'Take indent ' + i.number, body: [h('p', { class: 'muted' }, canPick ? 'The buyer is notified and the indent moves to procurement.' : 'You will be recorded as the buyer handling this indent.'), canPick ? field('Buyer', sel) : null],
     actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), h('button', { class: 'btn primary', onclick: async (e) => { const r = await run(e.currentTarget, () => POST('/indents/' + i.id + '/assign', { buyer_id: canPick ? sel.value : S.me.id }), 'Assigned'); if (r) { m.close(); done(); } } }, canPick ? 'Assign' : 'Take')] });
 }

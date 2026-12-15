@@ -401,16 +401,17 @@ def assign(ctx: Ctx, indent_id: str, buyer_id: str | None) -> dict:
         raise RuleError("Only an approved indent can be assigned")
     buyer_id = buyer_id or ctx.id
     buyer = ctx.members.get(buyer_id)
-    if not buyer or not buyer.can(model.PO_CREATE) or not buyer.active:
+    if not buyer or not (buyer.can(model.PO_CREATE) or buyer.can(model.LOCAL_BUY)) or not buyer.active:
         raise RuleError("That person cannot handle procurement")
     old = ind["assigned_to"]
     if old == buyer_id:
         raise RuleError("Indent %s is already with %s" % (ind["number"], buyer.name))
     ctx.conn.execute("UPDATE indents SET assigned_to=?, status='in_procurement', updated_at=? WHERE id=?", (buyer_id, now(), indent_id))
-    log(ctx.conn, "indent", indent_id, ctx.id, "Assigned to %s" % buyer.name, ("Previously with %s" % ctx.members[old].name) if old in ctx.members else None)
-    notify(ctx.conn, [buyer_id], "Indent %s was assigned to you by %s" % (ind["number"], ctx.me.name), "#/indents/" + indent_id, skip=ctx.id)
+    local = not buyer.can(model.PO_CREATE)
+    log(ctx.conn, "indent", indent_id, ctx.id, ("Sent to %s for local purchase" if local else "Assigned to %s") % buyer.name, ("Previously with %s" % ctx.members[old].name) if old in ctx.members else None)
+    notify(ctx.conn, [buyer_id], ("Indent %s: please buy this locally. Sent by %s" if local else "Indent %s was assigned to you by %s") % (ind["number"], ctx.me.name), "#/indents/" + indent_id, skip=ctx.id)
     if old and old != buyer_id:
-        drafts = db.rows(ctx.conn, "SELECT id FROM pos WHERE indent_id=? AND created_by=? AND status='draft'", (indent_id, old))
+        drafts = [] if local else db.rows(ctx.conn, "SELECT id FROM pos WHERE indent_id=? AND created_by=? AND status='draft'", (indent_id, old))
         for d in drafts:
             ctx.conn.execute("UPDATE pos SET created_by=?, updated_at=? WHERE id=?", (buyer_id, now(), d["id"]))
             log(ctx.conn, "po", d["id"], ctx.id, "Handed over to %s" % buyer.name, "The indent was reassigned")
@@ -428,7 +429,8 @@ def start_procurement(conn, ind: dict, actor_id: str) -> None:
 
 def dispatch(ctx: Ctx, indent_id: str, lines: list[dict], remarks: str, source: str = "", expected_date: str = "") -> dict:
     """Material sent to site without a purchase order."""
-    need(ctx, model.PO_CREATE, "dispatch material")
+    if not ctx.me.can(model.LOCAL_BUY):
+        need(ctx, model.PO_CREATE, "dispatch material")
     conn = ctx.conn
     ind = load(ctx, indent_id)
     if ind["status"] not in LIVE_INDENT:
@@ -465,7 +467,7 @@ def dispatch(ctx: Ctx, indent_id: str, lines: list[dict], remarks: str, source: 
         raise RuleError("Enter a quantity for at least one item")
     start_procurement(conn, ind, ctx.id)
     conn.execute("UPDATE indents SET dispatch_source=?, dispatch_expected=? WHERE id=?", (clean(source), clean(expected_date)[:10], indent_id))
-    log(conn, "indent", indent_id, ctx.id, "Dispatched to site without a PO", "From %s, expected %s. %s" % (clean(source), clean(expected_date)[:10], clean(remarks)))
+    log(conn, "indent", indent_id, ctx.id, "Dispatched to site without a PO" if ctx.me.can(model.PO_CREATE) else "Bought locally and sent to stores", "From %s, expected %s. %s" % (clean(source), clean(expected_date)[:10], clean(remarks)))
     keepers = [m.id for m in ctx.members.values() if m.can(model.RECEIPT_RECORD) and ind["site_id"] in m.site_ids]
     notify(conn, keepers + [ind["created_by"]], "Material for indent %s is on its way to site" % ind["number"], "#/indents/" + indent_id, skip=ctx.id)
     managers = [m.id for m in ctx.members.values() if m.can(model.PO_CLOSE)]

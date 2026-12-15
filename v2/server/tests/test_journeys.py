@@ -649,6 +649,25 @@ class Journey(unittest.TestCase):
                 self.assertIn(want, text, who)
             self.assertNotIn("INTERNAL-NOTE-ZZ", text)
 
+    def test_29_flowchart_local_purchase(self):
+        boss = next(p for p in self.call("admin", "GET", "/org").json()["people"] if p["email"] == "proc@navyacon.com")
+        self.call("admin", "PUT", "/admin/roles/local_purchases", json={"name": "Local Purchases", "permissions": ["local.buy"], "default_po_limit": 0})
+        self.call("admin", "POST", "/admin/users", json={"name": "ZZ Local Buyer", "email": "zz.local@navyacon.com", "password": PASSWORD, "role_key": "local_purchases", "reports_to": boss["id"], "site_ids": [self.site("GCB")]})
+        conn = db.connect()
+        with db.tx(conn):
+            conn.execute("UPDATE members SET must_change_password=0 WHERE email='zz.local@navyacon.com'")
+        conn.close()
+        buyer = next(b for b in self.call("proc", "GET", "/lookups").json()["buyers"] if b["name"] == "ZZ Local Buyer")
+        self.assertTrue(buyer["local"])
+        i = self.approved_indent(items=[{"description": "ZZ nails", "unit": "kg", "quantity": 5}])
+        self.assertNotIn("dispatch", self.call("zz.local", "GET", "/indents/" + i["id"], ok=False).json().get("actions", []))
+        self.call("proc", "POST", "/indents/%s/assign" % i["id"], json={"buyer_id": buyer["id"]})
+        seen = self.call("zz.local", "GET", "/indents/" + i["id"]).json()
+        self.assertEqual(seen["actions"], ["dispatch"])
+        self.call("zz.local", "POST", "/indents/%s/dispatch" % i["id"], json={"source": "ZZ Hardware", "expected_date": soon(1), "remarks": "bought", "lines": [{"item_id": seen["items"][0]["id"], "quantity": 5}]})
+        self.call("store1", "POST", "/receipts", json={"indent_id": i["id"], "remarks": "received", "lines": [{"item_id": seen["items"][0]["id"], "quantity": 5}]})
+        self.assertEqual(self.call("proc", "GET", "/indents/" + i["id"]).json()["status"], "completed")
+
     def test_23_ticket_and_retry(self):
         self.assertEqual(self.c.get("/api/lookups?token=" + self.as_("md")["Authorization"][7:]).status_code, 403)
         i = self.indent(items=[{"description": "ZZ ticket", "unit": "no", "quantity": 1}])

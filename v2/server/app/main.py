@@ -279,7 +279,7 @@ def lookups(request: Request):
         roles = db.rows(c, "SELECT key, name, permissions, default_po_limit, unlimited FROM roles WHERE company_id=? ORDER BY name", (ctx.company_id,))
         for r in roles:
             r["permissions"] = json.loads(r["permissions"])
-        buyers = [{"id": m.id, "name": m.name} for m in ctx.members.values() if m.can(model.PO_CREATE)]
+        buyers = [{"id": m.id, "name": m.name, "local": not m.can(model.PO_CREATE)} for m in ctx.members.values() if m.can(model.PO_CREATE) or m.can(model.LOCAL_BUY)]
         people = [{"id": m.id, "name": m.name, "role": m.role, "active": m.active} for m in ctx.members.values()]
         # Site staff see only their own sites, and only the names of people (no roles or limits of others).
         if not (ctx.me.can(model.ADMIN) or ctx.me.can(model.PO_CREATE) or ctx.me.can(model.PO_VIEW_COMPANY)):

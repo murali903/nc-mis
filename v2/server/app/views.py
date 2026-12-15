@@ -219,6 +219,9 @@ def indent_actions(ctx: Ctx, i: dict) -> list[str]:
                 pass
         elif i["waiting_on"] and not mine and me.can(model.INDENT_APPROVE) and is_above(me.id, i["waiting_on"], ctx.members):
             a.append("take_over")
+    if st in ind_svc.LIVE_INDENT and me.can(model.LOCAL_BUY) and not me.can(model.PO_CREATE) and i["assigned_to"] == me.id:
+        if any(ind_svc.open_to_order(ctx.conn, x) > 0 for x in ind_svc.items(ctx.conn, i["id"])):
+            a.append("dispatch")
     if st in ind_svc.LIVE_INDENT and me.can(model.PO_CREATE):
         its = ind_svc.items(ctx.conn, i["id"])
         buyer = i["assigned_to"] == me.id or me.can(model.PO_CLOSE)

@@ -18,10 +18,11 @@ PO_VIEW_COMPANY = "po.view_company"
 RECEIPT_RECORD = "receipt.record"
 VENDOR_MANAGE = "vendor.manage"
 ADMIN = "admin.manage"
+LOCAL_BUY = "local.buy"                        # buys locally, without a PO, what is sent to them
 
 ALL_PERMISSIONS = frozenset({
     INDENT_CREATE, INDENT_APPROVE, INDENT_VIEW_COMPANY, PO_CREATE, PO_APPROVE,
-    PO_CLOSE, PO_VIEW_COMPANY, RECEIPT_RECORD, VENDOR_MANAGE, ADMIN,
+    PO_CLOSE, PO_VIEW_COMPANY, RECEIPT_RECORD, VENDOR_MANAGE, ADMIN, LOCAL_BUY,
 })
 
 

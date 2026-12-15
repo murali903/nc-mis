@@ -4,11 +4,11 @@ import { donut, hbars, columns, funnel, compact, STATUS_COLOR } from './charts.j
 
 export const adminRoutes = [['/vendors', vendors], ['/reports', reports], ['/admin/people', people], ['/admin/org', places], ['/admin/addresses', addresses], ['/admin/roles', roles], ['/admin/settings', settings], ['/admin/activity', activity]];
 
-const SHORT = { 'indent.create': 'Raise indents', 'indent.approve': 'Approve indents', 'indent.view_company': 'View all indents', 'po.create': 'Raise purchase orders', 'po.approve': 'Approve purchase orders', 'po.close': 'Close orders, assign indents', 'po.view_company': 'View all orders', 'receipt.record': 'Record receipts', 'vendor.manage': 'Manage vendors', 'admin.manage': 'Administer' };
+const SHORT = { 'local.buy': 'Buy locally', 'indent.create': 'Raise indents', 'indent.approve': 'Approve indents', 'indent.view_company': 'View all indents', 'po.create': 'Raise purchase orders', 'po.approve': 'Approve purchase orders', 'po.close': 'Close orders, assign indents', 'po.view_company': 'View all orders', 'receipt.record': 'Record receipts', 'vendor.manage': 'Manage vendors', 'admin.manage': 'Administer' };
 const PERM = {
   'indent.create': 'Raise indents', 'indent.approve': 'Approve, return or reject indents waiting on them', 'indent.view_company': 'See every indent in the company',
   'po.create': 'Raise purchase orders and dispatch without a PO', 'po.approve': 'Approve or reject purchase orders within their limit', 'po.close': 'Close or short-close purchase orders; assign indents',
-  'po.view_company': 'See every purchase order and local purchase', 'receipt.record': 'Record material received at their sites', 'vendor.manage': 'Add and edit vendors', 'admin.manage': 'Manage people, sites, roles and settings',
+  'po.view_company': 'See every purchase order and local purchase', 'receipt.record': 'Record material received at their sites', 'vendor.manage': 'Add and edit vendors', 'admin.manage': 'Manage people, sites, roles and settings', 'local.buy': 'Buy locally the indents sent to them and send the material to stores',
 };
 const need = (perm) => { if (!can(perm)) throw new Error('Your role does not have access to this page'); };
 const checkbox = (label, checked, onchange) => h('label', { class: 'inline-check' }, h('input', { type: 'checkbox', checked, onchange: (e) => onchange(e.target.checked) }), label);
