@@ -105,7 +105,7 @@ export async function api(method, path, body, key) {
   if (!res.ok) {
     if (res.status === 504 || res.status === 502) throw new ApiError('The server took too long to answer. Check the list before trying again: the change may already have been saved.', res.status);
     const msg = typeof data.detail === 'string' ? data.detail : (Array.isArray(data.detail) ? 'Some fields are missing or invalid' : 'Something went wrong');
-    if (res.status === 403 && /change your password/i.test(msg) && location.hash !== '#/profile') { location.hash = '#/profile'; }
+    if (res.status === 403 && /change your password/i.test(msg) && location.hash !== '#/account') { location.hash = '#/account'; }
     if (res.status === 403 && /sign in again/i.test(msg)) { session.set(null); location.hash = '#/login'; location.reload(); }
     throw new ApiError(msg, res.status);
   }
