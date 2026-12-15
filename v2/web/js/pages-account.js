@@ -23,7 +23,7 @@ async function account() {
     wErr.textContent = '';
     if (nw.value !== again.value) { wErr.textContent = 'The two new passwords do not match'; return; }
     const r = await run(savePw, () => POST('/me/password', { current: cur.value, new: nw.value }), 'Password changed');
-    if (r) { cur.value = nw.value = again.value = ''; S.me.must_change_password = false; document.getElementById('force-pw')?.remove(); }
+    if (r) { cur.value = nw.value = again.value = ''; const first = S.me.must_change_password; S.me.must_change_password = false; document.getElementById('force-pw')?.remove(); if (first) { location.hash = '#/'; location.reload(); } }   // the lists, sites and catalogue could not load before this
   } }, 'Change password');
 
   return h('div', null, pageHead('Account settings', 'Your profile and how you sign in.'),

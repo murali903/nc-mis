@@ -189,13 +189,13 @@ async function render(quiet) {
 }
 
 async function signedIn(user) {
-  S.me = user; GET('/dashboard').catch(() => {}); await loadLookups(); GET('/catalogue').then(setCatalogue).catch(() => {});
+  S.me = user; GET('/dashboard').catch(() => {}); await loadLookups().catch(() => null);   // not allowed until a temporary password is replaced GET('/catalogue').then(setCatalogue).catch(() => {});
   buildShell(); location.hash = user.must_change_password ? '#/account' : '#/'; render(); warm();
 }
 
 async function start() {
   if (session.token && !S.me) {
-    try { GET('/dashboard').catch(() => {}); const lk = loadLookups(); S.me = await GET('/me'); await lk; GET('/catalogue').then(setCatalogue).catch(() => {}); } catch (e) { session.set(null); }
+    try { GET('/dashboard').catch(() => {}); const lk = loadLookups().catch(() => null); S.me = await GET('/me'); await lk; GET('/catalogue').then(setCatalogue).catch(() => {}); } catch (e) { session.set(null); }
   }
   if (!S.me) {
     shell = null;
