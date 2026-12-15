@@ -5,14 +5,17 @@
 
 It only adds. A vendor, person, site or role that is already there is left as it is and reported.
 Keep the two files outside the repository: they hold personal and business details.
-New people get the temporary password in MIS_IMPORT_PASSWORD and must change it at first sign-in.
+New people must change their password at first sign-in. With --logins logins.csv each gets their own random temporary
+password, listed in that new file (keep it private and delete it once handed out); otherwise all get MIS_IMPORT_PASSWORD.
 Bank details and PAN in a vendor sheet are not read."""
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import re
+import secrets
 import sys
 
 from . import admin, core, db
@@ -72,8 +75,16 @@ def _vendor_fields(v: dict, notes: list[str]) -> dict:
     return data
 
 
+def temporary_password() -> str:
+    """Easy to read out and type: no look-alike characters, with letters and digits for the password rule."""
+    letters, digits = "abcdefghjkmnpqrstuvwxyz", "23456789"
+    mix = [secrets.choice(letters) for _ in range(8)] + [secrets.choice(digits) for _ in range(4)]
+    secrets.SystemRandom().shuffle(mix)
+    return "".join(mix)
+
+
 def run(conn, vendors: list[dict], people: dict, password: str, apply: bool) -> dict:
-    done = {"vendors": 0, "people": 0, "already": [], "skipped": [], "notes": []}
+    done = {"vendors": 0, "people": 0, "already": [], "skipped": [], "notes": [], "logins": []}
     boss = db.row(conn, "SELECT id FROM members WHERE role_key='admin' AND active=1 ORDER BY created_at LIMIT 1")
     if not boss:
         raise SystemExit("There is no active administrator to import as")
@@ -125,13 +136,15 @@ def _people(ctx, people: dict, password: str, done: dict) -> None:
             done["already"].append("person %s (their role and limit were not changed)" % p["name"])
             continue
         boss = db.row(conn, "SELECT id FROM members WHERE lower(email)=?", (p.get("reports_to", "").lower(),))
-        data = {"name": p["name"], "email": email, "phone": p.get("phone"), "role_key": p["role"], "password": password,
+        own = password or temporary_password()
+        data = {"name": p["name"], "email": email, "phone": p.get("phone"), "role_key": p["role"], "password": own,
                 "reports_to": boss["id"] if boss else None, "site_ids": [site_id] if p.get("site") and site_id else []}
         if "po_limit" in p:
             data["po_limit"] = p["po_limit"]
         try:
             admin.create_user(ctx, data)
             done["people"] += 1
+            done["logins"].append((p["name"], email, own))
         except core.RuleError as e:
             done["skipped"].append("person %s: %s" % (p["name"], e))
 
@@ -141,18 +154,28 @@ def main(argv=None) -> None:
     ap.add_argument("--vendors")
     ap.add_argument("--people")
     ap.add_argument("--apply", action="store_true", help="save; without this nothing is changed")
+    ap.add_argument("--logins", help="new file to list each new person's temporary password in")
     args = ap.parse_args(argv if argv is not None else sys.argv[1:])
-    password = os.environ.get("MIS_IMPORT_PASSWORD", "")
-    if args.people and not password:
-        raise SystemExit("Set MIS_IMPORT_PASSWORD to the temporary password new people will first sign in with")
+    password = "" if args.logins else os.environ.get("MIS_IMPORT_PASSWORD", "")
+    if args.people and not password and not args.logins:
+        raise SystemExit("Give --logins logins.csv for a separate password each, or set MIS_IMPORT_PASSWORD")
     people = json.loads(open(args.people, encoding="utf-8").read()) if args.people else {}
     vendors = read_vendors(args.vendors) if args.vendors else []
     conn = db.connect()
     if not db.USE_PG:
         db.init(conn)
     print("Target:", "Postgres schema " + db.PG_SCHEMA if db.USE_PG else db.DB_PATH)
+    out = None
+    if args.apply and args.logins:       # opened first, so accounts are never made with nowhere to list them
+        if os.path.exists(args.logins):
+            raise SystemExit(args.logins + " already exists. Choose another name so no passwords are overwritten.")
+        out = open(args.logins, "x", newline="", encoding="utf-8")
     done = run(conn, vendors, people, password, args.apply)
     conn.close()
+    if out:
+        with out:
+            csv.writer(out).writerows([("Name", "Email", "Temporary password")] + done["logins"])
+        print("Temporary passwords are in", os.path.abspath(args.logins))
     for title in ("skipped", "notes", "already"):
         for line in done[title]:
             print("  %s: %s" % (title, line))
