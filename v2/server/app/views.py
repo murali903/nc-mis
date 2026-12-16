@@ -354,7 +354,6 @@ def po_detail(ctx: Ctx, po_id: str) -> dict:
     out["issuing_office"] = db.row(ctx.conn, "SELECT * FROM offices WHERE id=?", (p["office_id"],))
     from . import pdfdocs
     out.update(pdfdocs.po_parties(ctx.conn, out))
-    out["signatories"] = pdfdocs.po_signatories(ctx, out)
     out["version"] = p["updated_at"]
     out["documents"] = documents(ctx, "po", po_id)
     out["timeline"] = timeline(ctx, "po", po_id)

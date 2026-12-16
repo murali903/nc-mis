@@ -636,17 +636,14 @@ class Journey(unittest.TestCase):
         self.assertEqual((p["items"][0]["description"], p["items"][0]["indent_description"]), ("GI binding wire 18 SWG", "ZZ wire"))
         self.assertTrue(any("GSTIN" in x for x in p["bill_to"]["lines"]))
         self.assertTrue(any("GSTIN" in x for x in p["ship_to"]["lines"]))
-        names = {x["title"]: x for x in p["signatories"]}
-        self.assertEqual(names["Project Manager"]["name"], "Project Manager")
-        self.assertTrue(names["Project Manager"]["at"])
-        self.assertEqual(names["Managing Director"]["name"], "Managing Director")
-        self.assertIsNone(names["Managing Director"]["at"])        # named, not signed: the MD did not act
         from pypdf import PdfReader
         for who in ("proc", "site1"):
             r = self.call(who, "GET", "/pdf/po/" + p["id"])
             text = " ".join(pg.extract_text() for pg in PdfReader(io.BytesIO(r.content)).pages)
-            for want in ("BILL TO", "SHIP TO", "GSTIN", "GI binding wire", "Managing Director", "Project Manager", "Procurement Manager"):
+            for want in ("BILL TO", "SHIP TO", "GSTIN", "GI binding wire"):
                 self.assertIn(want, text, who)
+            for gone in ("Prepared by", "Managing Director", "Procurement Manager"):   # no signature boxes on a PO
+                self.assertNotIn(gone, text, who)
             self.assertNotIn("INTERNAL-NOTE-ZZ", text)
 
     def test_29_flowchart_local_purchase(self):

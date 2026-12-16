@@ -249,6 +249,5 @@ async function printView({ id }) {
           h('tr', null, h('td', { colspan: 6, class: 'n' }, 'Sub total'), h('td', { class: 'n' }, inr(p.subtotal).replace('Rs. ', ''))), ...taxRows(o, v, gstTot).map(([l, a]) => h('tr', null, h('td', { colspan: 6, class: 'n' }, l), h('td', { class: 'n' }, a.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })))),
           h('tr', null, h('td', { colspan: 6, class: 'n' }, h('b', null, 'Total')), h('td', { class: 'n' }, h('b', null, inr(p.total).replace('Rs. ', '')))))),
       h('p', null, h('b', null, 'Amount in words: '), words(p.total)),
-      h('div', { class: 'box' }, h('h5', null, 'Terms and conditions'), T('payment', 'Payment'), T('delivery', 'Delivery'), T('freight', 'Freight'), T('warranty', 'Warranty'), T('notes', 'Other')),
-      h('div', { class: 'sign' }, p.signatories.map((x) => h('div', null, h('b', null, x.title), h('br'), x.name, x.at ? h('div', { class: 'small' }, 'Signed ' + fdatetime(x.at)) : null)), h('div', null, h('b', null, 'Vendor acceptance')))));
+      h('div', { class: 'box' }, h('h5', null, 'Terms and conditions'), T('payment', 'Payment'), T('delivery', 'Delivery'), T('freight', 'Freight'), T('warranty', 'Warranty'), T('notes', 'Other'))));
 }
