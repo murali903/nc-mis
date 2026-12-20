@@ -184,6 +184,21 @@ class Team(LabourCase):
         with self.assertRaises(access.NotInstalled):
             team.list_projects(self.as_("admin"))
 
+    def test_every_endpoint_but_status_checks_the_tables_first(self):
+        import re
+        from pathlib import Path
+        from app.labour import masters, vendors, work_orders
+        schema.rollback(self.conn)
+        admin = self.as_("admin")
+        # use-cases that look a record up before anything else would hit a missing table without the guard
+        for fn in (lambda c: masters.work_head(c, "x"), lambda c: masters.update_sub_head(c, "x", {}), lambda c: work_orders.submit(c, "x"),
+                   lambda c: work_orders.approve(c, "x"), lambda c: work_orders.cancel(c, "x", "r"), lambda c: vendors.get_vendor(c, "x")):
+            with self.assertRaises(access.NotInstalled):
+                access.installed_only(fn)(admin)
+        router = (Path(access.__file__).parent / "router.py").read_text(encoding="utf8")
+        self.assertEqual(len(re.findall(r"app_read\(request, team\.status\)", router)), 1)
+        self.assertEqual(len(re.findall(r"\bapp_(read|write)\(", router)), 3)          # status, and the two guarded wrappers
+
     def test_module_stays_off_while_a_migration_is_missing(self):
         self.conn.execute("DELETE FROM lb_schema_migrations WHERE version=2")       # as if only 0001 had been run
         schema.forget()

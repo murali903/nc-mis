@@ -59,10 +59,13 @@ def status(ctx: Ctx) -> dict:
     from . import schema
     if not schema.installed(ctx.conn):
         return {"installed": False, "pending_migrations": schema.pending(ctx.conn)}
+    from . import work_orders                       # imported here: work_orders itself imports this module
     a = acc.load(ctx)
+    waiting = work_orders.waiting_count(ctx)
     sites = {s["id"]: s for s in db.rows(ctx.conn, "SELECT id, code, name FROM sites WHERE company_id=?", (ctx.company_id,))}
     return {
-        "installed": True, "member": a.any, "admin": a.is_admin,
+        # someone up the reporting line with a work order waiting on them is in the module too, role or not
+        "installed": True, "member": a.any or waiting > 0, "admin": a.is_admin, "waiting": waiting,
         "global_roles": sorted(a.global_roles),
         "projects": [{"site_id": sid, "code": sites[sid]["code"], "name": sites[sid]["name"], "role": role,
                       "role_name": scope.ROLE_NAMES[role]} for sid, role in a.project_roles.items() if sid in sites],

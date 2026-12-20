@@ -3,7 +3,7 @@ message a user can act on; none lets a wrong type through to the database or fai
 from __future__ import annotations
 
 import re
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from .. import core
 from ..core import clean, parse_date
@@ -52,7 +52,7 @@ def money(v, label: str) -> Decimal:
         raise RuleError("%s cannot be negative" % label)
     if d > MAX_MONEY:
         raise RuleError("%s is too large" % label)
-    return d.quantize(Decimal("0.01"))
+    return d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def quantity(v, label: str) -> Decimal:
@@ -62,7 +62,7 @@ def quantity(v, label: str) -> Decimal:
         raise RuleError("%s cannot be negative" % label)
     if d > MAX_QUANTITY:
         raise RuleError("%s is too large" % label)
-    return d.quantize(Decimal("0.001"))
+    return d.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
 
 
 def percent(v, label: str) -> Decimal | None:
@@ -72,7 +72,7 @@ def percent(v, label: str) -> Decimal | None:
     d = _number(v, label)
     if d < 0 or d > 100:
         raise RuleError("%s must be between 0 and 100" % label)
-    return d.quantize(Decimal("0.01"))
+    return d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def whole(v, label: str, low: int = 0, high: int = 100000) -> int:

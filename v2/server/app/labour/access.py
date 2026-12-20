@@ -27,6 +27,17 @@ def require_installed(conn) -> None:
         raise NotInstalled("The labour module is not set up on this database yet")
 
 
+def installed_only(fn):
+    """Wraps a use-case so it answers "not set up" before touching any labour table.
+
+    Every endpoint except `status` goes through this (see router.py): on a database without the
+    module's tables a use-case would otherwise fail with a server error."""
+    def guarded(ctx: Ctx):
+        require_installed(ctx.conn)
+        return fn(ctx)
+    return guarded
+
+
 def load(ctx: Ctx) -> Access:
     """The caller's standing. Inactive assignments and assignments to inactive people do not count."""
     require_installed(ctx.conn)

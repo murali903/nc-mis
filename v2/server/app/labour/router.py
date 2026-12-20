@@ -7,17 +7,26 @@ the application without importing main.
 from __future__ import annotations
 
 from fastapi import Body, FastAPI, File, Request, UploadFile
+from fastapi.responses import Response
 
-from . import masters, sheets, team, vendors
+from ..core import NotFound
+from . import access, masters, pdf, sheets, team, vendors, work_orders
 
 PREFIX = "/api/labour"
 
 
-def register(app: FastAPI, read, write) -> None:
+def register(app: FastAPI, app_read, app_write) -> None:
+    # Every endpoint but `status` first checks that the module's tables are on this database.
+    def read(request: Request, fn):
+        return app_read(request, access.installed_only(fn))
+
+    def write(request: Request, fn):
+        return app_write(request, access.installed_only(fn))
+
     # ------------------------------------------------------------------ module and team
     @app.get(PREFIX + "/status")
     def labour_status(request: Request):
-        return read(request, team.status)
+        return app_read(request, team.status)
 
     @app.get(PREFIX + "/projects")
     def labour_projects(request: Request):
@@ -125,3 +134,53 @@ def register(app: FastAPI, read, write) -> None:
     @app.put(PREFIX + "/vendors/{vendor_id}")
     def labour_vendor_update(vendor_id: str, request: Request, data: dict = Body(...)):
         return write(request, lambda ctx: vendors.update_vendor(ctx, vendor_id, data))
+
+    # ------------------------------------------------------------------ work orders
+    @app.get(PREFIX + "/work-orders")
+    def labour_work_orders(request: Request):
+        return read(request, work_orders.list_work_orders)
+
+    @app.get(PREFIX + "/work-orders/options/{site_id}")
+    def labour_work_order_options(site_id: str, request: Request):
+        return read(request, lambda ctx: work_orders.form_options(ctx, site_id))
+
+    @app.get(PREFIX + "/work-orders/{wo_id}")
+    def labour_work_order(wo_id: str, request: Request):
+        return read(request, lambda ctx: work_orders.get_work_order(ctx, wo_id))
+
+    @app.post(PREFIX + "/work-orders")
+    def labour_work_order_create(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: work_orders.create_draft(ctx, data))
+
+    @app.put(PREFIX + "/work-orders/{wo_id}")
+    def labour_work_order_update(wo_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: work_orders.update_draft(ctx, wo_id, data))
+
+    @app.delete(PREFIX + "/work-orders/{wo_id}")
+    def labour_work_order_delete(wo_id: str, request: Request):
+        return write(request, lambda ctx: work_orders.delete_draft(ctx, wo_id))
+
+    wo_actions = {
+        "submit": lambda ctx, wo_id, d: work_orders.submit(ctx, wo_id),
+        "approve": lambda ctx, wo_id, d: work_orders.approve(ctx, wo_id, d.get("remarks")),
+        "return": lambda ctx, wo_id, d: work_orders.send_back(ctx, wo_id, d.get("remarks")),
+        "take-over": lambda ctx, wo_id, d: work_orders.take_over(ctx, wo_id, d.get("remarks")),
+        "cancel": lambda ctx, wo_id, d: work_orders.cancel(ctx, wo_id, d.get("remarks")),
+    }
+
+    @app.post(PREFIX + "/work-orders/{wo_id}/{action}")
+    def labour_work_order_action(wo_id: str, action: str, request: Request, data: dict = Body(default={})):
+        act = wo_actions.get(action)
+        if not act:
+            raise NotFound("Unknown action")
+        return write(request, lambda ctx: act(ctx, wo_id, data))
+
+    @app.put(PREFIX + "/work-orders/{wo_id}/engineers")
+    def labour_work_order_engineers(wo_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: work_orders.set_engineers(ctx, wo_id, data))
+
+    @app.get(PREFIX + "/work-orders/{wo_id}/pdf")
+    def labour_work_order_pdf(wo_id: str, request: Request, download: int = 0):
+        blob, name = read(request, lambda ctx: pdf.work_order_pdf(ctx, wo_id))
+        return Response(content=blob, media_type="application/pdf", headers={
+            "Content-Disposition": '%s; filename="%s.pdf"' % ("attachment" if download else "inline", name), "Cache-Control": "no-store"})

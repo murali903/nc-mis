@@ -8,7 +8,8 @@ from app import db
 from app.labour import schema
 
 LABOUR_TABLES = {"lb_schema_migrations", "lb_project_members", "lb_global_roles", "lb_member_limits",
-                 "lb_work_head_names", "lb_work_heads", "lb_sub_heads", "lb_labour_categories", "lb_vendors"}
+                 "lb_work_head_names", "lb_work_heads", "lb_sub_heads", "lb_labour_categories", "lb_vendors",
+                 "lb_work_orders", "lb_wo_revisions", "lb_wo_items", "lb_wo_engineers"}
 SITE_COLUMNS = {"client", "start_date", "tally_cost_centre", "project_status"}
 
 

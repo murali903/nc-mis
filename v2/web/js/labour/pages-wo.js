@@ -1,0 +1,201 @@
+// Work orders: the list, the form (new and edit a draft) and one work order with its actions.
+import { h, GET, POST, PUT, DEL, run, toast, icon, inr, num, fdate, session, modal, field, select, section, pageHead, kv, empty, listTable,
+  askRemarks, confirmBox, timelineView } from '../lib.js';
+
+// 'new' is listed before ':id' so it is not taken for an id
+export const woRoutes = [['/labour/work-orders', list], ['/labour/work-orders/new', form], ['/labour/work-orders/:id', one], ['/labour/work-orders/:id/edit', form]];
+
+const TONE = { draft: 'neutral', pending_approval: 'warn', active: 'success', expired: 'danger', closed: 'neutral', cancelled: 'neutral' };
+const statusBadge = (w) => h('span', { class: 'badge ' + (TONE[w.shown_status] || 'neutral') }, w.status_name);
+const money = (w) => 'value' in w;                    // money fields are simply absent for a Site Engineer
+const group = (label, kids, hint) => h('div', { class: 'field' }, h('span', null, label), kids, hint ? h('small', null, hint) : null);
+const href = (w) => '#/labour/work-orders/' + w.id;
+
+// ---------------------------------------------------------------- list
+async function list() {
+  const data = await GET('/labour/work-orders');
+  const rows = data.work_orders;
+  const showMoney = rows.some(money);
+  const columns = [
+    { key: 'number', label: 'Work order', render: (w) => h('strong', null, w.number || 'Draft, no number yet') },
+    { key: 'vendor', label: 'Vendor' }, { key: 'work_head', label: 'Work head' }, { key: 'project_code', label: 'Project' },
+    showMoney ? { key: 'value', label: 'Value', cls: 'num', render: (w) => money(w) ? inr(w.value) : '' } : null,
+    { key: 'shown_status', label: 'Status', render: statusBadge, csv: (w) => w.status_name },
+    { key: 'waiting_on_name', label: 'Waiting on', render: (w) => w.waiting_on_name || '' },
+    { key: 'expiry_date', label: 'Valid until', render: (w) => w.expiry_date ? fdate(w.expiry_date) : '' },
+  ].filter(Boolean);
+  return h('div', null,
+    pageHead('Work orders', 'Labour orders to vendors: one vendor, one work head, with the rates and terms agreed.',
+      data.draft_projects.length ? h('a', { class: 'btn primary', href: '#/labour/work-orders/new' }, icon('plus', 16), 'New work order') : null),
+    listTable({ columns, rows, searchKeys: ['number', 'vendor', 'work_head', 'project_code', 'project_name'], csvName: 'work-orders',
+      filters: [{ key: 'shown_status', label: 'All statuses', options: data.statuses }], onRow: (w) => { location.hash = href(w); },
+      empty: 'No work orders yet.' }));
+}
+
+// ---------------------------------------------------------------- one work order
+async function one({ id }) {
+  const view = h('div');
+  const draw = (w) => {
+    const act = (name) => w.actions.includes(name);
+    const post = (action, body, msg) => run(null, async () => draw(await POST('/labour/work-orders/' + w.id + '/' + action, body || {})), msg);
+    const buttons = [
+      act('edit') ? h('a', { class: 'btn', href: href(w) + '/edit' }, icon('edit', 15), 'Edit') : null,
+      act('submit') ? h('button', { class: 'btn primary', onclick: async () => {
+        if (await confirmBox({ title: 'Submit this work order?', text: 'If its value is within your own limit it becomes active at once. Otherwise it goes to the nearest person above you whose limit covers it.', confirm: 'Submit' })) post('submit', {}, 'Submitted');
+      } }, 'Submit') : null,
+      act('approve') ? h('button', { class: 'btn primary', onclick: async () => {
+        const r = await askRemarks({ title: 'Approve ' + w.number, label: 'Remarks', required: false, confirm: 'Approve', hint: 'The work order becomes active and the vendor can start.' });
+        if (r !== null) post('approve', { remarks: r }, 'Approved');
+      } }, 'Approve') : null,
+      act('return') ? h('button', { class: 'btn', onclick: async () => {
+        const r = await askRemarks({ title: 'Return ' + w.number, label: 'What should be changed', confirm: 'Return', hint: 'It goes back to draft with your comment.' });
+        if (r) post('return', { remarks: r }, 'Returned');
+      } }, 'Return') : null,
+      act('take_over') ? h('button', { class: 'btn', onclick: async () => {
+        const r = await askRemarks({ title: 'Take over ' + w.number, label: 'Why are you taking this over', confirm: 'Take over', hint: 'It will wait on you instead of ' + w.waiting_on_name + '.' });
+        if (r) post('take-over', { remarks: r }, 'It is now waiting on you');
+      } }, 'Take over') : null,
+      act('assign_engineers') ? h('button', { class: 'btn', onclick: () => engineersDialog(w, draw) }, icon('users', 15), 'Site engineers') : null,
+      money(w) ? h('button', { class: 'btn', onclick: (e) => run(e.currentTarget, () => openPdf(w)) }, icon('file', 15), 'View PDF') : null,
+      act('cancel') ? h('button', { class: 'btn danger', onclick: async () => {
+        const r = await askRemarks({ title: 'Cancel ' + w.number, label: 'Reason for cancelling', confirm: 'Cancel the work order', danger: true, hint: 'A cancelled work order keeps its number and cannot be brought back.' });
+        if (r) post('cancel', { remarks: r }, 'Cancelled');
+      } }, 'Cancel work order') : null,
+      act('delete') ? h('button', { class: 'btn danger', onclick: async () => {
+        if (await confirmBox({ title: 'Delete this draft?', text: 'It was never submitted, so it is removed completely.', confirm: 'Delete', danger: true })) {
+          await run(null, async () => { await DEL('/labour/work-orders/' + w.id); location.hash = '#/labour/work-orders'; }, 'Draft deleted');
+        }
+      } }, 'Delete draft') : null,
+    ];
+    const notes = [
+      w.status === 'pending_approval' ? h('div', { class: 'callout info' }, icon('info'), h('div', null, h('b', null, 'Waiting for ' + w.waiting_on_name + '. '), 'Nothing can be changed until it is approved or returned.')) : null,
+      w.status === 'draft' && w.last_remarks ? h('div', { class: 'callout warn' }, icon('alert'), h('div', null, h('b', null, 'Returned by ' + (w.decided_by_name || 'the approver') + ': '), w.last_remarks)) : null,
+      w.shown_status === 'expired' ? h('div', { class: 'callout warn' }, icon('alert'), h('div', null, h('b', null, 'Validity ended on ' + fdate(w.expiry_date) + '. '), 'Daily labour entry continues; payments and bills need the validity extended.')) : null,
+      w.status === 'active' && w.days_to_expiry != null && w.days_to_expiry >= 0 && w.days_to_expiry <= 30 ? h('div', { class: 'callout info' }, icon('info'), h('div', null, 'Valid for ' + w.days_to_expiry + ' more days.')) : null,
+      (w.warnings || []).map((t) => h('div', { class: 'callout warn' }, icon('alert'), h('div', null, t))),
+      w.status === 'active' && !w.engineers.length && act('assign_engineers') ? h('div', { class: 'callout bad' }, icon('alert'), h('div', null, h('b', null, 'No site engineer is assigned. '), 'Nobody can enter daily labour for this work order until one is.')) : null,
+    ];
+    const itemCols = [{ key: 'line_no', label: '#' }, { key: 'name', label: 'Item', render: (i) => [h('strong', null, i.name), h('div', { class: 'muted small' }, i.basis_name)] },
+      { key: 'unit', label: 'Unit' }, { key: 'quantity', label: 'Quantity', cls: 'num', render: (i) => num(i.quantity) }]
+      .concat(money(w) ? [{ key: 'rate', label: 'Rate (Rs.)', cls: 'num', render: (i) => inr(i.rate) }, { key: 'amount', label: 'Amount (Rs.)', cls: 'num', render: (i) => inr(i.amount) }] : []);
+    view.replaceChildren(h('a', { class: 'back', href: '#/labour/work-orders' }, 'All work orders'),
+      pageHead(w.number || 'Draft work order', w.vendor + ' · ' + w.work_head + ' · ' + w.project_code, ...buttons), notes,
+      section('Details', kv([['Status', statusBadge(w)], ['Project', w.project_code + ' · ' + w.project_name], ['Work head', w.work_head], ['Vendor', w.vendor + ' (' + w.vendor_code + ')'],
+        ['Work order date', w.wo_date ? fdate(w.wo_date) : null], ['Start date', w.start_date ? fdate(w.start_date) : null],
+        ['Valid until', w.expiry_date ? fdate(w.expiry_date) + (w.validity_months ? ' (' + w.validity_months + ' months)' : '') : null],
+        ['Project manager in charge', w.in_charge_name], ['Expected deployment strength', w.expected_strength != null ? w.expected_strength + ' workers' : null],
+        money(w) && w.weekly_advance_per_person != null ? ['Weekly advance per person', inr(w.weekly_advance_per_person)] : null,
+        money(w) && w.sd_pct != null ? ['Security deposit', num(w.sd_pct) + '%'] : null,
+        money(w) ? ['Work order value', h('strong', null, inr(w.value))] : null, ['Terms and scope', w.terms],
+        ['Raised by', w.created_by_name], ['Submitted by', w.submitted_by_name], ['Approved by', w.status === 'active' || w.status === 'closed' ? w.decided_by_name : null]])),
+      section('Items', w.items.length ? listTable({ columns: itemCols, rows: w.items, searchKeys: [] }) : empty('No items yet', 'Add piece rate or manpower items before submitting.')),
+      section('Site engineers', h('p', { class: 'muted' }, 'They enter the daily labour count for this work order, each for their own area.'),
+        w.engineers.length ? h('div', { class: 'chips' }, w.engineers.map((e) => h('span', { class: 'chip' }, e.name))) : h('p', { class: 'muted' }, 'Nobody assigned yet.')),
+      section('History', timelineView(w.history)));
+  };
+  draw(await GET('/labour/work-orders/' + id));
+  return view;
+}
+
+// The PDF is fetched with the sign-in header and opened from memory, so no token ever goes into an address.
+async function openPdf(w) {
+  const res = await fetch('/api/labour/work-orders/' + w.id + '/pdf', { headers: { Authorization: 'Bearer ' + session.token } });
+  if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || 'The PDF could not be made'); }
+  const url = URL.createObjectURL(await res.blob());
+  const a = h('a', { href: url, target: '_blank', rel: 'noopener' }); document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+async function engineersDialog(w, done) {
+  const o = await GET('/labour/work-orders/options/' + w.site_id).catch(() => null);
+  const all = o ? o.engineers : w.engineers.map((e) => ({ id: e.member_id, name: e.name }));
+  const chosen = new Set(w.engineers.map((e) => e.member_id));
+  const boxes = all.map((e) => h('div', null, h('label', { class: 'inline-check' },
+    h('input', { type: 'checkbox', checked: chosen.has(e.id), onchange: (ev) => { ev.target.checked ? chosen.add(e.id) : chosen.delete(e.id); } }), ' ' + e.name)));
+  const save = h('button', { class: 'btn primary' }, 'Save');
+  const m = modal({ title: 'Site engineers for ' + (w.number || 'this work order'),
+    body: all.length ? group('Who enters daily labour for this vendor', boxes, 'Tick more than one when the vendor works in areas looked after by different engineers.')
+      : h('p', { class: 'muted' }, 'This project has no site engineers on its labour team yet. The administrator adds them on the project page.'),
+    actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), all.length ? save : null] });
+  save.onclick = () => run(save, async () => { const out = await PUT('/labour/work-orders/' + w.id + '/engineers', { member_ids: [...chosen] }); m.close(); done(out); }, 'Saved');
+}
+
+// ---------------------------------------------------------------- form: new, or edit a draft
+async function form({ id }) {
+  const cur = id ? await GET('/labour/work-orders/' + id) : null;
+  if (cur && !cur.actions.includes('edit')) throw new Error('This work order can no longer be edited');
+  const projects = cur ? null : (await GET('/labour/work-orders')).draft_projects;
+  if (!cur && !projects.length) throw new Error('You are not a project manager or QS on any project, so you cannot raise a work order');
+  const view = h('div');
+  const project = cur ? null : select(projects.map((p) => [p.id, p.code + ' · ' + p.name]), projects[0].id);
+  const body = h('div');
+  const load = async () => {
+    const siteId = cur ? cur.site_id : project.value;
+    const o = await GET('/labour/work-orders/options/' + siteId);
+    const heads = o.work_heads.filter((x) => x.status === 'active' || (cur && cur.work_head_id === x.id));
+    if (!heads.length) { body.replaceChildren(empty('This project has no work heads yet', 'Add a work head on the project page first.', h('a', { class: 'btn', href: '#/labour/projects/' + siteId }, 'Open the project'))); return; }
+    if (!o.vendors.length) { body.replaceChildren(empty('There are no labour vendors yet', 'Add the vendor first.', h('a', { class: 'btn', href: '#/labour/vendors' }, 'Labour vendors'))); return; }
+    const locked = !!(cur && cur.number);                 // vendor and work head are fixed once it has a number
+    const head = select(heads.map((x) => [x.id, x.name]), cur ? cur.work_head_id : heads[0].id, { disabled: locked });
+    const vendor = select(o.vendors.map((v) => [v.id, v.name + ' (' + v.code + ')' + (v.status === 'incomplete' ? ', details incomplete' : '')]), cur ? cur.vendor_id : o.vendors[0].id, { disabled: locked });
+    const today = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+    const woDate = h('input', { type: 'date', value: cur ? cur.wo_date || '' : today }), start = h('input', { type: 'date', value: cur ? cur.start_date || '' : today });
+    const months = h('input', { type: 'number', min: 1, max: 120, step: 1, value: cur && cur.validity_months != null ? cur.validity_months : '' });
+    const incharge = select([['', 'Choose']].concat(o.pms.map((p) => [p.id, p.name])), cur ? cur.in_charge_id || '' : (o.pms[0] || { id: '' }).id);
+    const strength = h('input', { type: 'number', min: 0, step: 1, value: cur && cur.expected_strength != null ? cur.expected_strength : '' });
+    const advance = h('input', { type: 'number', min: 0, step: 'any', value: cur && cur.weekly_advance_per_person != null ? cur.weekly_advance_per_person : '' });
+    const sd = h('input', { type: 'number', min: 0, max: 100, step: 'any', value: cur && cur.sd_pct != null ? cur.sd_pct : o.default_sd_pct });
+    const terms = h('textarea', { rows: 4, maxlength: 5000 }, cur ? cur.terms || '' : '');
+    const total = h('strong');
+    const rows = { prw: [], nmr: [], nmr_ot: [] };
+    const tables = { prw: h('tbody'), nmr: h('tbody'), nmr_ot: h('tbody') };
+    const recalc = () => { total.textContent = inr(Object.values(rows).flat().reduce((s, r) => s + (Number(r.qty.value) || 0) * (Number(r.rate.value) || 0), 0)); };
+    const addRow = (basis, item) => {
+      const options = basis === 'prw' ? (o.work_heads.find((x) => x.id === head.value) || { sub_heads: [] }).sub_heads.map((s) => [s.id, s.name + ' (' + s.unit + ')']) : o.categories.map((c) => [c.id, c.name]);
+      if (!options.length) { toast(basis === 'prw' ? 'This work head has no sub-heads yet. Add them on the work head page.' : 'There are no labour categories', 'err'); return; }
+      const r = { ref: select(options, item ? (basis === 'prw' ? item.sub_head_id : item.labour_category_id) : options[0][0]),
+        qty: h('input', { type: 'number', min: 0, step: 'any', value: item ? item.quantity : '', oninput: recalc }),
+        rate: h('input', { type: 'number', min: 0, step: 'any', value: item ? item.rate : '', oninput: recalc }) };
+      r.tr = h('tr', null, h('td', null, r.ref), h('td', null, r.qty), h('td', null, r.rate),
+        h('td', null, h('button', { class: 'icon-btn', type: 'button', title: 'Remove', onclick: () => { rows[basis].splice(rows[basis].indexOf(r), 1); r.tr.remove(); recalc(); } }, icon('trash', 15))));
+      rows[basis].push(r); tables[basis].append(r.tr);
+    };
+    const block = (basis, title, what, qtyLabel, rateLabel, hint) => section(title, h('p', { class: 'muted' }, hint),
+      h('table', { class: 'table' }, h('thead', null, h('tr', null, h('th', null, what), h('th', null, qtyLabel), h('th', null, rateLabel), h('th'))), tables[basis]),
+      h('button', { class: 'btn sm', type: 'button', style: 'margin-top:10px', onclick: () => addRow(basis) }, icon('plus', 15), 'Add a line'));
+    (cur ? cur.items : []).forEach((i) => addRow(i.basis, i));
+    head.onchange = () => { rows.prw.slice().forEach((r) => r.tr.remove()); rows.prw.length = 0; recalc(); };
+    recalc();
+    const save = h('button', { class: 'btn primary' }, 'Save draft');
+    save.onclick = () => run(save, async () => {
+      const items = [].concat(rows.prw.map((r) => ({ basis: 'prw', sub_head_id: r.ref.value, quantity: r.qty.value, rate: r.rate.value })),
+        rows.nmr.map((r) => ({ basis: 'nmr', labour_category_id: r.ref.value, quantity: r.qty.value, rate: r.rate.value })),
+        rows.nmr_ot.map((r) => ({ basis: 'nmr_ot', labour_category_id: r.ref.value, quantity: r.qty.value, rate: r.rate.value })));
+      const out = { work_head_id: head.value, vendor_id: vendor.value, wo_date: woDate.value, start_date: start.value, validity_months: months.value, in_charge_id: incharge.value,
+        expected_strength: strength.value, weekly_advance_per_person: advance.value, sd_pct: sd.value, terms: terms.value, items };
+      const saved = cur ? await PUT('/labour/work-orders/' + cur.id, out) : await POST('/labour/work-orders', Object.assign({ site_id: siteId }, out));
+      location.hash = href(saved);
+    }, 'Draft saved');
+    body.replaceChildren(
+      section('Work order', h('div', { class: 'form-grid' },
+        field('Work head', head, { required: true, hint: locked ? 'Fixed once the work order has its number.' : 'A work order sits under one work head.' }),
+        field('Vendor', vendor, { required: true }), field('Work order date', woDate, { required: true }), field('Start date', start, { required: true }),
+        field('Validity (months)', months, { required: true, hint: 'The expiry date is worked out from the start date.' }), field('Project manager in charge', incharge, { required: true }))),
+      block('prw', 'Piece rate items', 'Sub-head', 'Quantity', 'Rate (Rs. per unit)', 'Work paid on measured quantity. A sub-head can appear once.'),
+      block('nmr', 'Manpower items (per man-day)', 'Labour category', 'Estimated man-days', 'Rate (Rs. per man-day)', 'Workers the vendor gives on daily wages. One line per labour category.'),
+      block('nmr_ot', 'Manpower overtime items (per hour)', 'Labour category', 'Estimated hours', 'Rate (Rs. per hour)', 'Only for categories that also have a manpower line above.'),
+      section('Commercial terms', h('div', { class: 'form-grid' },
+        field('Expected deployment strength', strength, { required: true, hint: 'Workers the vendor commits to keep on site.' }),
+        field('Weekly advance per person (Rs.)', advance, { required: true, hint: 'Used to size the weekly payment.' }),
+        field('Security deposit (%)', sd, { required: true, hint: 'Held back from every bill.' })),
+        field('Terms and scope notes', terms, { hint: 'Printed on the work order.' })),
+      h('div', { class: 'page-actions', style: 'justify-content:space-between;align-items:center;margin:16px 0' },
+        h('div', null, 'Work order value: ', total), h('div', null, h('a', { class: 'btn', href: cur ? href(cur) : '#/labour/work-orders' }, 'Cancel'), ' ', save)));
+  };
+  if (project) project.onchange = () => run(null, load);
+  view.replaceChildren(h('a', { class: 'back', href: cur ? href(cur) : '#/labour/work-orders' }, cur ? (cur.number || 'Draft work order') : 'All work orders'),
+    pageHead(cur ? 'Edit ' + (cur.number || 'draft work order') : 'New work order', 'Saved as a draft. The project manager submits it when it is complete.'),
+    project ? section('Project', field('Project', project, { required: true })) : null, body);
+  await load();
+  return view;
+}
