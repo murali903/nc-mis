@@ -1,0 +1,510 @@
+# Labour Bills and DLR module: technical design
+
+Status: Phase 1 in design. Branch `labour-module`. Nothing here is merged to `main`.
+Source requirements: "Labour Bills and DLR Module: Product Requirements", 14 Dec 2026
+(called "the PRD" below), as amended by the decisions in section 10.
+
+This document is kept current as the module is built. When code and this document
+disagree, that is a defect in one of them: fix it in the same commit.
+
+## 1. What the module is
+
+One record of every labour vendor on every project: what was ordered (the work
+order), who turned up each day (the DLR), and, in later phases, what was advanced,
+billed, held back and paid.
+
+Words used here:
+
+| Word | Meaning |
+|---|---|
+| Project | A row in the shared `sites` table. The MIS calls it a site; the PRD calls it a project. They are the same thing. |
+| Work order (WO) | The PRD's "PO": a labour order to one vendor under one work head. Always "work order" in this module, never "PO" (decision N1). |
+| Vendor | A labour contractor, in `lb_vendors`. Not a material vendor. |
+| DLR | Daily Labour Report for one project and one date. |
+| PRW / NMR | Piece rate work / manpower supply per man-day. |
+
+Phases: 1 foundation and DLR (this build); 2 weekly payments and advances; 3 RA
+bills, SD, WO revision, opening balances; 4 Tally import and reports. Tables for
+phases 2 to 4 are designed in section 4.4 and are not created yet.
+
+Out of scope by instruction: offline entry and sync (PRD section 13).
+
+## 2. Architecture
+
+The module follows the conventions already in `v2/`: rules in plain Python, one
+endpoint per action, one transaction per action, screens as plain ES modules with
+no build step.
+
+```
+v2/server/app/labour/            everything server-side for this module
+  __init__.py
+  router.py        the only place endpoints are declared (/api/labour/...)
+  access.py        who the caller is in this module: labour role per project,
+                   head-office roles, scoping, and the money filter
+  schema.py        applies the migration files to SQLite for local runs and
+                   tests; reports whether the module's tables exist
+  masters.py       work head names, work heads, sub-heads, labour categories,
+                   settings
+  vendors.py       labour vendor master
+  work_orders.py   work order use-cases: draft, submit, approve, return, cancel,
+                   engineer assignment
+  attendance.py    daily entry use-cases
+  dlr.py           confirmation, locking, revisions, the DLR read model
+  reminders.py     9:30 and 10:00 jobs; missing-DLR and provisional flags
+  mailer.py        email hook, switched off until configured
+  pdf.py           work order and DLR PDFs
+  rules/           pure functions, no database, no web: tested on their own
+    mandays.py     man-day arithmetic
+    wo_state.py    work order statuses and allowed moves
+    dlr_state.py   day statuses, locking, revision limits, back-date cut-off
+    routing.py     who approves a work order (wraps app.domain.approvals with
+                   the work order limit)
+    scope.py       what each labour role may do and see
+
+v2/server/tests/labour/          tests for the rules and the API journeys
+v2/web/js/labour/                screens for this module only
+v2/db/migrations/labour/         numbered SQL scripts, each with a rollback
+v2/docs/labour/                  this document
+```
+
+### Touch points on shared code
+
+The module is kept out of shared files except for these, each a few lines:
+
+| Shared file | Change | Why |
+|---|---|---|
+| `v2/server/app/main.py` | import and include the labour router (2 lines) | makes `/api/labour/*` reachable |
+| `v2/web/js/app.js` | import the module's routes and add one menu group (about 3 lines) | makes the screens reachable |
+| `requirements.txt` and `v2/server/requirements.txt` | add `openpyxl` to the runtime list (1 line each) | sub-head upload and Excel registers (D11) |
+| `vercel.json` | a `crons` block for the two reminder calls | D4 |
+
+Nothing else in shared code is edited. In particular `db.py` is not touched: the
+module's tables are **not** added to `db.SCHEMA` or `db._migrate`, so deploying
+the code never changes the database (see section 7).
+
+### If the tables are not there
+
+`schema.installed(conn)` checks for `lb_schema_migrations`. Until the migrations
+have been run, every `/api/labour/*` endpoint answers 503 "The labour module is
+not set up on this database yet", the menu group is hidden, and every existing
+screen behaves exactly as before.
+
+## 3. How it connects to shared tables
+
+| Shared table | How this module uses it | Changes |
+|---|---|---|
+| `sites` | The project. Code is used in every document number. | Four new nullable columns (D1): `client`, `start_date`, `tally_cost_centre`, `project_status`. `project_status` NULL means "follow `active`": active = Active, inactive = Closed. |
+| `members` | The user. Sign-in, name, reporting line (`reports_to`). | None. Work order limits live in `lb_member_limits`. |
+| `member_sites` | Not used. Labour team membership is `lb_project_members`. | None |
+| `roles` | Only the `admin.manage` permission is read: a holder is the module's Admin. | None |
+| `sessions` | Sign-in tokens, through the existing `core.ctx_for_token`. | None |
+| `settings` | Company settings for this module, keys prefixed `labour.`. | New rows only |
+| `counters` | Running numbers, keys prefixed `lb:`. | New rows only |
+| `documents` | Attachments and photos, `entity_type` prefixed `lb_`. | New rows only |
+| `comments`, `timeline` | Comment thread and history per record, `entity_type` prefixed `lb_`. | New rows only |
+| `notifications` | The in-app bell. | New rows only |
+| `events` | Audit log, `type` prefixed `labour.`, with old and new values in the payload. | New rows only |
+| `request_keys` | Idempotent writes, through the existing `write()` wrapper. | New rows only |
+
+No shared column is renamed, dropped or retyped. No shared row is updated or
+deleted by this module, except the four new columns on `sites`.
+
+## 4. Data model
+
+Conventions, matching the existing tables: ids are 12-character text
+(`db.new_id()`); every table carries `company_id`; timestamps are text in IST
+(`core.now()`); booleans are 0/1 integers. Unlike the existing tables, money is
+`NUMERIC(14,2)` and quantity `NUMERIC(14,3)`, never floating point.
+
+### 4.1 People and projects
+
+**lb_project_members**: the labour team of a project. One row per user per project.
+
+| Column | Notes |
+|---|---|
+| id, company_id | |
+| site_id → sites | the project |
+| member_id → members | |
+| role | `pm`, `qs`, `site_engineer` |
+| active | 0/1 |
+| created_by, created_at, updated_at | |
+
+Unique (site_id, member_id): one labour role per user per project; a user can
+hold different roles on different projects.
+
+**lb_global_roles**: head-office roles, which have no project.
+
+| Column | Notes |
+|---|---|
+| id, company_id, member_id → members | |
+| role | `managing_partner`, `accounts`, `viewer`, `backup_approver` |
+| created_by, created_at | |
+
+Unique (member_id, role). Admin is not stored here: it is anyone holding the
+existing `admin.manage` permission.
+
+**lb_member_limits**: work order approval authority (A1.1, A1.2).
+
+| Column | Notes |
+|---|---|
+| member_id → members (PK) | |
+| wo_limit | NUMERIC(14,2), NULL = no authority of their own |
+| wo_unlimited | 0/1 |
+| updated_by, updated_at | |
+
+No row means no authority: nobody gains approval power by accident.
+
+### 4.2 Masters
+
+**lb_work_head_names**: company-wide list (Shuttering, Brickwork...).
+id, company_id, name (unique per company, case-insensitive), active.
+
+**lb_work_heads**: a trade within a project.
+id, company_id, site_id → sites, name_id → lb_work_head_names, description,
+status (`active`, `closed`), created_by, created_at. Unique (site_id, name_id).
+
+**lb_sub_heads**: a measurable item under a work head.
+id, company_id, work_head_id → lb_work_heads, name, unit (`sq m`, `cu m`, `kg`,
+`tonne`, `running m`, `number`), boq_quantity NUMERIC(14,3), specification,
+active, created_by, created_at. Unique (work_head_id, name).
+
+**lb_labour_categories**: company-wide.
+id, company_id, name (unique), skill_level (`skilled`, `semi_skilled`,
+`unskilled`), active, sort_order. Seeded with the nine categories in the PRD.
+
+**lb_vendors**: labour contractors, shared across projects (D3).
+
+| Column | Entered by | Notes |
+|---|---|---|
+| id, company_id | | |
+| code | system | `LV-0001`, unique |
+| name, contact_person, mobile, address | PM, QS, Accounts | mobile mandatory |
+| trades | PM, QS, Accounts | JSON list of work head name ids |
+| pan | Accounts | unique when present |
+| gst_registered, gstin, gst_rate | Accounts | |
+| tds_rate | Accounts | |
+| bank_account_name, bank_account_no, bank_ifsc, bank_name | Accounts | sent only to Accounts and Managing Partner |
+| tally_ledger_name | Accounts | unique when present |
+| status | Accounts | `incomplete`, `active`, `blocked` |
+| created_by, created_at, updated_at | | |
+
+A Site Engineer never creates a vendor (D7).
+
+**Company settings**: rows in the shared `settings` table.
+
+| Key | Default |
+|---|---|
+| `labour.week_start` | `friday` |
+| `labour.working_days_per_week` | `6` |
+| `labour.dlr_entry_due` | `10:00` |
+| `labour.dlr_approval_due` | `10:00` (next day) |
+| `labour.backdate_days` | `2` (D8) |
+| `labour.default_sd_pct` | `5` |
+| `labour.billing_tolerance_pct` | `0` |
+| `labour.wo_expiry_warning_days` | `30` |
+
+### 4.3 Work orders and attendance (Phase 1)
+
+**lb_work_orders**
+
+| Column | Notes |
+|---|---|
+| id, company_id | |
+| number | `CIF/WO/014`, unique; given at first submission |
+| site_id → sites, work_head_id → lb_work_heads, vendor_id → lb_vendors | fixed for the life of the WO |
+| wo_date, start_date | |
+| in_charge_id → members | defaults to the project PM |
+| status | `draft`, `pending_approval`, `active`, `closed`, `cancelled`. "Expired" is not stored: it is `active` with the current revision's expiry date passed, computed on read. |
+| current_revision_id → lb_wo_revisions | the version in force; NULL until first approval |
+| waiting_on → members | who must decide next |
+| created_by, submitted_by, submitted_at, decided_by, decided_at, last_remarks | |
+| created_at, updated_at | |
+
+**lb_wo_revisions**: full snapshot of terms per version. Phase 1 only ever
+writes revision 0; revisions R1 onward arrive in Phase 3 with no table change.
+
+| Column | Notes |
+|---|---|
+| id, wo_id → lb_work_orders, revision_no | unique (wo_id, revision_no) |
+| validity_months, expiry_date | expiry computed from start date |
+| expected_strength | |
+| weekly_advance_per_person | NUMERIC(14,2) |
+| sd_pct | NUMERIC(5,2) |
+| terms | free text printed on the WO |
+| value | NUMERIC(14,2), sum of items, stored at submission |
+| reason, apply_to_earlier | for R1 onward |
+| status | `draft`, `pending_approval`, `approved`, `returned`, `superseded` |
+| approved_by, approved_at | |
+
+**lb_wo_items**: stored per revision.
+
+| Column | Notes |
+|---|---|
+| id, revision_id → lb_wo_revisions, line_no | |
+| basis | `prw`, `nmr`, `nmr_ot` |
+| sub_head_id → lb_sub_heads | PRW only; once per WO |
+| labour_category_id → lb_labour_categories | NMR and overtime only; once per basis per WO |
+| unit | copied from the sub-head; `man-day` or `hour` otherwise |
+| quantity NUMERIC(14,3), rate NUMERIC(14,2) | amount = quantity x rate, computed |
+
+**lb_wo_engineers**: Site Engineers assigned to a work order. Not part of a
+revision: the PM changes it at any time.
+wo_id, member_id, assigned_by, assigned_at, removed_at. One open row per (wo, member).
+
+**lb_attendance_days**: one per project per date.
+
+| Column | Notes |
+|---|---|
+| id, company_id, site_id → sites, day (date) | unique (site_id, day) |
+| status | `open`, `approved`, `no_work` ("not entered" = no row or no entries; "awaiting" = open with entries; computed) |
+| revision_no | 0 to 2 |
+| no_work_reason, no_work_note | rain, holiday, client hold, other |
+| approved_at | when the last confirmer approved |
+| locked_by_list_id, locked_by_bill_id | Phase 2 and 3: set when the day is inside an approved weekly list or bill |
+
+**lb_attendance_entries**: one per Site Engineer per work order per day.
+
+| Column | Notes |
+|---|---|
+| id, day_id → lb_attendance_days | |
+| wo_id → lb_work_orders | NULL while provisional |
+| vendor_id → lb_vendors, work_head_id → lb_work_heads | always set, so provisional entries can be listed and later attached |
+| engineer_id → members | whose area this entry is for |
+| entered_by → members, on_behalf_of → members | fill-on-behalf keeps both names |
+| activity_note | mandatory only when more than one engineer is assigned to the WO |
+| nmr_purpose | mandatory when any NMR count is entered |
+| photo_document_id → documents | optional |
+| no_labour | 1 = explicit zero |
+| provisional | 1 = vendor on site without an active WO |
+| confirmer_id → members | the engineer's boss at entry time (A1.3) |
+| confirmed_by, confirmed_at | |
+| created_at, updated_at | |
+
+Unique (day_id, wo_id, engineer_id) for normal entries; unique (day_id,
+vendor_id, work_head_id, engineer_id) for provisional ones.
+
+**lb_attendance_lines**
+id, entry_id, labour_category_id, prw_full, prw_half, nmr_full, nmr_half
+(whole numbers), nmr_ot_hours NUMERIC(6,2). Unique (entry_id, labour_category_id).
+
+Man-days = full + 0.5 x half, for PRW and NMR separately.
+
+**lb_attendance_revisions**: R1 and R2 after locking; old and new kept.
+id, day_id, revision_no (1 or 2), reason, status (`pending`, `approved`,
+`returned`), entered_by, entered_at, decided_by, decided_at, before (JSON
+snapshot of the affected entries and lines), after (JSON).
+
+**lb_engineer_absences**: "mark absent" for one day.
+id, site_id, day, member_id, marked_by, marked_at. Unique (site_id, day, member_id).
+
+**lb_schema_migrations**: which migration scripts have been applied.
+version (PK), name, applied_at.
+
+### 4.4 Later phases (designed, not created)
+
+Listed so Phase 1 tables need no rework. Each hangs off `lb_work_orders`.
+
+| Phase | Table | Key fields | Link back |
+|---|---|---|---|
+| 2 | lb_weekly_lists | site, period_from, period_to, number `WP/CIF/0051`, status | sets `lb_attendance_days.locked_by_list_id` |
+| 2 | lb_weekly_rows | list, wo, man_days, rate, recommended, actual, hold, remarks | creates one lb_advances row on approval |
+| 2 | lb_advances | wo, type (weekly, ad_hoc, unapproved), source, approved_amount, status, reference `ADV/CIF/0012` | |
+| 2 | lb_payables | type, source record, site, vendor, wo, amount, reference, status | one queue for all payable kinds |
+| 2 | lb_payments, lb_payment_allocations | voucher date and number, vendor, amount; payment, payable, amount | manual entry in Phase 2, import in Phase 4 |
+| 3 | lb_bills | wo, rab_no, bill_date, period, final flag, status, revision used, invoice details, lines A to G, net payable, rate snapshots | sets `locked_by_bill_id` for NMR days |
+| 3 | lb_bill_items, lb_bill_extras, lb_bill_rate_diffs, lb_bill_debits | per PRD section 12 | bill_items → lb_wo_items |
+| 3 | lb_advance_recoveries | bill, advance, amount | oldest paid advance first |
+| 3 | lb_sd_transactions | wo, type (retained, released), bill, amount, status, reference `SDR/CIF/0004` | |
+| 3 | lb_wo_opening | wo, item, quantity billed to date, advance outstanding, SD held | opening balances |
+| 4 | lb_tally_batches | file, user, time, row counts, status | payments carry batch id |
+
+Large files (measurement sheets up to 50 MB) cannot pass through the Vercel
+function, which accepts 4 MB. Phase 3 will upload straight to Supabase Storage
+with a signed URL and record the reference in `documents`; no Phase 1 table
+changes for that.
+
+## 5. Permission model
+
+Enforced in the server (`access.py` and `rules/scope.py`). The browser only hides
+what the server would refuse.
+
+### Who the caller is
+
+1. **Admin**: holds `admin.manage`. Labour team assignments, head-office roles,
+   limits, masters, settings.
+2. **Head-office role** from `lb_global_roles`: `managing_partner` (all projects,
+   sees everything), `accounts` (all projects; vendor tax, bank and Tally
+   fields), `viewer` (all projects, read-only), `backup_approver` (all projects,
+   read-only; may take over an item waiting on someone below them).
+3. **Project role** from `lb_project_members`: `pm`, `qs` or `site_engineer` on
+   that project only. Other projects do not exist for them: lists omit them and
+   direct links answer 404.
+
+A caller with none of these gets 403 on every labour endpoint.
+
+### What each role may do (Phase 1)
+
+| Function | Managing Partner | PM | QS | Site Engineer | Accounts | Viewer |
+|---|---|---|---|---|---|---|
+| Project fields | view | view | view | | view | view |
+| Work heads, sub-heads | view | edit | edit | | view | view |
+| Vendor general fields | view | edit | edit | pick from list only | edit | view |
+| Vendor tax, bank, Tally fields | view | view, no bank | view, no bank | | edit | view, no bank |
+| Work order | approve by routing | draft, submit, assign engineers | draft only | sees own assigned WOs, no money | view | view |
+| Daily entry | view | enter, fill on behalf | enter, fill on behalf | enter for assigned WOs | view | view |
+| DLR confirmation | by routing | by routing | | | | |
+| DLR register | view | view | view | | view | view |
+
+### Approval routing (A1, A1.1, A1.3)
+
+Approvals reuse the existing reporting line (`members.reports_to`) through
+`app.domain.hierarchy` and `app.domain.approvals`; the module supplies the limit.
+
+- **Work order.** Whoever submits may issue it directly if its value is within
+  their own `lb_member_limits` authority. Otherwise it waits on the nearest
+  person above them whose work order limit covers the value. Nobody approves a
+  work order they submitted unless it is within their own limit. Anyone above the
+  person it is waiting on may take it over, with a reason, as in the existing app.
+- **DLR.** Each entry is confirmed by the boss of the engineer it belongs to
+  (`confirmer_id`, fixed at entry time). A project-day is approved, and locked,
+  when every entry of the day is confirmed and every assigned engineer has an
+  entry or a "no labour today" mark for each of their work orders. Open point
+  A1.3a: this means a day can have more than one confirmer.
+
+### The money filter
+
+No rupee value ever leaves the server for a caller whose only role on that
+project is `site_engineer`. This is done in one place: every work order, vendor
+and DLR response is built by a serializer in `access.py` that takes the caller's
+role and drops rate, amount, value, weekly advance, SD percentage, TDS, GST and
+bank fields. Tests assert that no such key appears anywhere in a Site Engineer's
+responses, including nested objects and PDFs.
+
+Bank details go only to `accounts` and `managing_partner`.
+
+## 6. API endpoints (Phase 1 plan)
+
+All under `/api/labour`. Reads go through the existing `read()` wrapper, writes
+through `write()` (one transaction, idempotency key honoured). Errors use the
+existing `{detail: "..."}` shape. This list is updated as endpoints are built.
+
+| Area | Endpoints |
+|---|---|
+| Module | `GET /status` (installed, caller's roles and projects) |
+| Team | `GET /projects`, `GET /projects/{site}`, `PUT /projects/{site}` (labour fields), `GET/PUT /projects/{site}/team`, `GET/PUT /global-roles`, `GET/PUT /limits` |
+| Masters | `GET/POST /work-head-names`, `GET/POST /projects/{site}/work-heads`, `PUT /work-heads/{id}`, `GET/POST /work-heads/{id}/sub-heads`, `PUT /sub-heads/{id}`, `POST /work-heads/{id}/sub-heads/upload`, `GET/POST/PUT /labour-categories`, `GET/PUT /settings` |
+| Vendors | `GET /vendors`, `GET /vendors/{id}`, `POST /vendors`, `PUT /vendors/{id}`, `PUT /vendors/{id}/accounts` |
+| Work orders | `GET /work-orders`, `GET /work-orders/{id}`, `POST /work-orders`, `PUT /work-orders/{id}`, `DELETE /work-orders/{id}` (own draft), `POST /work-orders/{id}/{submit, approve, return, take-over, cancel}`, `PUT /work-orders/{id}/engineers`, `GET /work-orders/{id}/pdf` |
+| Daily entry | `GET /projects/{site}/days/{date}/my` (my vendors), `PUT /entries` (save one entry with its lines), `POST /entries/copy-yesterday`, `POST /projects/{site}/days/{date}/no-work`, `POST /entries/provisional`, `POST /work-orders/{id}/attach-provisional` |
+| Status board | `GET /projects/{site}/days/{date}/board`, `POST .../remind`, `POST .../mark-absent` |
+| DLR | `POST /projects/{site}/days/{date}/confirm`, `POST .../revisions`, `POST /revisions/{id}/{approve, return}`, `GET /projects/{site}/days/{date}/dlr`, `GET .../dlr.pdf`, `GET /projects/{site}/calendar?month=`, `GET /dlr/all-projects?date=`, `GET /projects/{site}/register.xlsx?month=&vendor=` |
+| Jobs | `POST /jobs/reminders?slot=0930` and `?slot=1000`, called by the scheduler with a shared secret |
+
+## 7. Database migrations
+
+The existing app creates and alters its tables itself at start-up. This module
+does not: its changes are numbered SQL scripts in `v2/db/migrations/labour/`,
+each with a rollback, run by hand.
+
+Rules:
+
+- Additive only. New `lb_` tables; on shared tables only new nullable or
+  defaulted columns. No rename, drop or type change of anything existing.
+- Every script is safe to run twice (`IF NOT EXISTS`) and records itself in
+  `lb_schema_migrations`.
+- Every script has a rollback file that removes exactly what it added.
+- Scripts are written for Postgres and use the session's `search_path`, so the
+  same file runs against the test schema and the live schema.
+- Local SQLite and the automated tests apply the same files through
+  `labour/schema.py`, so tests exercise the real structure.
+
+Procedure, every time (Murali runs it; nothing is run against live by the developer):
+
+1. Back up the live schema.
+2. Run the script on the test schema (`mis_dev`).
+3. Open the existing screens on the test address and check they still work.
+4. Run the script on the live schema (`mis`).
+5. Check the existing screens on the live address.
+6. If anything is wrong at step 3 or 5, run the rollback file.
+
+| # | File | Adds | Status |
+|---|---|---|---|
+| 0001 | `0001_labour_foundation.sql` | `lb_schema_migrations`; four nullable columns on `sites`; `lb_project_members`, `lb_global_roles`, `lb_member_limits` | not written |
+| 0002 | `0002_labour_masters.sql` | work head names, work heads, sub-heads, labour categories (with seed rows), vendors, settings rows | not written |
+| 0003 | `0003_labour_work_orders.sql` | work orders, revisions, items, engineers | not written |
+| 0004 | `0004_labour_attendance.sql` | attendance days, entries, lines, revisions, absences | not written |
+
+## 8. Scheduler and email
+
+Neither exists in the MIS today. The app is a Vercel function and has no
+background process.
+
+- **Reminders (D4).** Two scheduled calls a day to `/api/labour/jobs/reminders`,
+  at 09:30 and 10:00 IST, declared as Vercel cron jobs and protected by a shared
+  secret in an environment variable. They write in-app notifications only. The
+  Vercel plan's cron limits are still to be confirmed; if they are too coarse,
+  the same endpoint can be called by Supabase `pg_cron` with no code change.
+- **Email (D5).** `mailer.py` exposes one function, `send(to, subject, body)`.
+  With no provider configured it does nothing and returns False. A provider is
+  chosen later by environment variables; callers do not change.
+
+## 9. Tests
+
+In `v2/server/tests/labour/`, same style as the existing tests.
+
+| File | Covers |
+|---|---|
+| `test_mandays.py` | man-day arithmetic, half days, PRW and NMR kept apart, totals |
+| `test_wo_state.py` | every allowed and refused move of a work order; cancel only when nothing is recorded |
+| `test_dlr_state.py` | locking, R1 and R2 then closed, back-date cut-off, day approved only when complete |
+| `test_routing.py` | work order within and above the submitter's limit, take-over, DLR confirmer |
+| `test_scope.py` | each role on its own and on another project |
+| `test_money_filter.py` | no money key in any Site Engineer response |
+| `test_journeys_labour.py` | end to end through the API on a fresh database |
+| `test_existing_untouched.py` | the existing endpoints answer the same with the module installed and not installed |
+
+GitHub runs tests on `main`, `dev` and pull requests only. To have them run on
+this branch, a draft pull request (never merged without discussion) is the route.
+
+## 10. Decision log
+
+| # | Date | Decision | Reason |
+|---|---|---|---|
+| B1 | 20 Dec 2026 | Phase 1 only: roles and project assignments, masters, work order creation and approval, daily labour entry, DLR. | Murali's brief |
+| B2 | 20 Dec 2026 | No offline entry or sync. | Murali's brief; PRD section 13 ignored |
+| B3 | 20 Dec 2026 | Work location / activity is mandatory only when more than one Site Engineer is assigned to the work order. | Murali's brief; the PRD contradicts itself |
+| B4 | 20 Dec 2026 | Pilot project is CIF. | Murali's brief |
+| B5 | 20 Dec 2026 | Reuse the shared sites and users; no parallel project or user tables. | Murali's brief |
+| B6 | 20 Dec 2026 | Database changes are additive, in numbered scripts with rollbacks, run by Murali. | Murali's brief |
+| A1 | 20 Dec 2026 | Approvals use the existing MIS routing (reporting line and rupee limits), not a fixed PM-then-Managing-Partner chain. | Murali: one approval system across the MIS |
+| A1.1 | 20 Dec 2026 | A work order within the PM's limit is final at the PM; above it, it goes up the line. Overrides PRD assumption 9. | Murali |
+| A1.3 | 20 Dec 2026 | The DLR is confirmed by the Site Engineer's boss in the reporting line. | Murali |
+| N1 | 20 Dec 2026 | "Work order", not "purchase order", everywhere in this module. | Murali: labour is always a work order; removes the clash with material POs |
+| D1 | 20 Dec 2026 | Four nullable columns on `sites` for client, start date, Tally cost centre and project status. | Reuses the shared table; existing screens ignore them |
+| D2 | 20 Dec 2026 | Role per user per project in `lb_project_members`; head-office roles in `lb_global_roles`. Existing MIS roles untouched. | The shared tables hold one role per user for the whole company |
+| D3 | 20 Dec 2026 | Labour vendors in their own table. | Keeps contractors out of material PO lists and bank details out of a table site staff can read |
+| D4 | 20 Dec 2026 | Reminders by scheduled calls to an endpoint; in-app only for now. | No scheduler exists; the app is serverless |
+| D5 | 20 Dec 2026 | Email hook built switched off. | No email service exists; provider not chosen |
+| D6 | 20 Dec 2026 | Delegation to backup approvers wanted in Phase 1; see open point A1.4. | |
+| D7 | 20 Dec 2026 | A Site Engineer never creates a vendor. He picks from a list and adds an entry; new vendors come from PM, QS or Accounts. | Murali, overriding the PRD |
+| D8 | 20 Dec 2026 | An unapproved past day can be entered up to 2 days back. | PRD leaves the cut-off undefined |
+| D9 | 20 Dec 2026 | "Mark absent" moves pending vendors to every QS on the project; if none, the PM. | PRD assumes exactly one QS |
+| D10 | 20 Dec 2026 | A PM's own DLR revision needs a separate approve step. | Two logged steps |
+| D11 | 20 Dec 2026 | Excel library added to the live server. | Sub-head upload and registers |
+| D12 | 20 Dec 2026 | CIF already exists as a site in live. | Murali confirmed |
+| T1 | 20 Dec 2026 | The module's tables are not added to `db.SCHEMA`; an uninstalled module answers 503 and hides its menu. | Deploying code must never change the database (B6) |
+| T2 | 20 Dec 2026 | Money in NUMERIC(14,2), quantity in NUMERIC(14,3). | PRD storage conventions; existing tables use floating point |
+| T3 | 20 Dec 2026 | "Expired" is computed from the expiry date, not stored. | No job is needed to flip a status at midnight |
+| T4 | 20 Dec 2026 | Work order terms and items are stored per revision from the start, with only revision 0 written in Phase 1. | Phase 3 revisions then need no table change |
+| T5 | 20 Dec 2026 | Work order limits in `lb_member_limits`, not new columns on `members`. | Keeps the most-edited shared table untouched |
+
+### Open points
+
+| # | Question | Assumed until told otherwise |
+|---|---|---|
+| A1.2 | Is the work order limit the same as the material PO limit? | Separate, and empty by default |
+| A1.4 | Is "take over by anyone above" enough, or is date-range delegation to Lokesh and Vijay Bhaskar needed? | Take-over only |
+| A1.5 | Does routing start above the PM when the PM submits? | Routing starts from whoever submits |
+| N1a | Work order number format | `CIF/WO/014` |
+| A1.3a | Two engineers on one work order with different bosses: more than one confirmer per day | Each boss confirms their own engineers' entries; to be confirmed before the daily entry screens are built |
+| V1 | Vercel plan and its cron limits | To be confirmed by Murali |
