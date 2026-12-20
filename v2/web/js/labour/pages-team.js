@@ -1,9 +1,10 @@
 // Labour projects, the team on each project, head-office roles and work order limits.
-import { h, GET, PUT, run, icon, inr, fdate, modal, field, select, section, pageHead, kv, empty, listTable } from '../lib.js';
+import { h, mount, GET, PUT, run, icon, inr, fdate, modal, field, select, section, pageHead, kv, empty, listTable } from '../lib.js';
 import { L, ROLE_NAMES, canSetup } from './state.js';
 import { workHeadsCard } from './pages-masters.js';
 
-export const teamRoutes = [['/labour', home], ['/labour/projects/:id', project], ['/labour/setup', setup]];
+// '/labour' is kept as an older address of the project list
+export const teamRoutes = [['/labour', home], ['/labour/projects', home], ['/labour/projects/:id', project], ['/labour/setup', setup]];
 
 const STATUS_TONE = { active: 'success', on_hold: 'warn', closed: 'neutral' };
 const statusBadge = (p) => h('span', { class: 'badge ' + (STATUS_TONE[p.status] || 'neutral') }, p.status_name);
@@ -62,7 +63,7 @@ async function project({ id }) {
         rows, searchKeys: ['name', 'role_name'], onRow: setupOk ? (m) => memberDialog(proj, people, draw, m) : null,
       }) : empty('Nobody assigned yet', setupOk ? 'Add the project manager, QS and site engineers for this project.' : 'The administrator assigns the team.'),
       setupOk ? h('button', { class: 'btn primary sm', style: 'margin-top:12px', onclick: () => memberDialog(proj, people, draw, null) }, icon('plus', 15), 'Add a person') : null);
-    view.replaceChildren(h('a', { class: 'back', href: '#/labour' }, 'All labour projects'),
+    mount(view, h('a', { class: 'back', href: '#/labour/projects' }, 'All labour projects'),
       pageHead(proj.code + ' · ' + proj.name, 'Labour details, work heads and team'), details, heads, team);
   };
   draw(p);
@@ -106,10 +107,10 @@ async function setup() {
   let data = await GET('/labour/people');
   const view = h('div');
   const limitText = (x) => x.wo_unlimited ? 'No ceiling' : (x.wo_limit != null ? inr(x.wo_limit) : 'None');
-  const draw = () => view.replaceChildren(
+  const draw = () => mount(view, 
     pageHead('Labour roles and limits', 'Head-office roles cover every project. A work order limit is how large a work order a person may approve or issue on their own.'),
     h('div', { class: 'callout info' }, icon('info'), h('div', null, h('b', null, 'Project roles are set on each project. '),
-      'Open a project from ', h('a', { href: '#/labour' }, 'Labour projects'), ' to add its project manager, QS and site engineers.')),
+      'Open a project from ', h('a', { href: '#/labour/projects' }, 'Labour projects'), ' to add its project manager, QS and site engineers.')),
     listTable({
       columns: [
         { key: 'name', label: 'Name', render: (x) => h('strong', null, x.name) },

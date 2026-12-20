@@ -1,5 +1,5 @@
 // Work orders: the list, the form (new and edit a draft) and one work order with its actions.
-import { h, GET, POST, PUT, DEL, run, toast, icon, inr, num, fdate, session, modal, field, select, section, pageHead, kv, empty, listTable,
+import { h, mount, GET, POST, PUT, DEL, run, toast, icon, inr, num, fdate, session, modal, field, select, section, pageHead, kv, empty, listTable,
   askRemarks, confirmBox, timelineView } from '../lib.js';
 
 // 'new' is listed before ':id' so it is not taken for an id
@@ -78,7 +78,7 @@ async function one({ id }) {
     const itemCols = [{ key: 'line_no', label: '#' }, { key: 'name', label: 'Item', render: (i) => [h('strong', null, i.name), h('div', { class: 'muted small' }, i.basis_name)] },
       { key: 'unit', label: 'Unit' }, { key: 'quantity', label: 'Quantity', cls: 'num', render: (i) => num(i.quantity) }]
       .concat(money(w) ? [{ key: 'rate', label: 'Rate (Rs.)', cls: 'num', render: (i) => inr(i.rate) }, { key: 'amount', label: 'Amount (Rs.)', cls: 'num', render: (i) => inr(i.amount) }] : []);
-    view.replaceChildren(h('a', { class: 'back', href: '#/labour/work-orders' }, 'All work orders'),
+    mount(view, h('a', { class: 'back', href: '#/labour/work-orders' }, 'All work orders'),
       pageHead(w.number || 'Draft work order', w.vendor + ' · ' + w.work_head + ' · ' + w.project_code, ...buttons), notes,
       section('Details', kv([['Status', statusBadge(w)], ['Project', w.project_code + ' · ' + w.project_name], ['Work head', w.work_head], ['Vendor', w.vendor + ' (' + w.vendor_code + ')'],
         ['Work order date', w.wo_date ? fdate(w.wo_date) : null], ['Start date', w.start_date ? fdate(w.start_date) : null],
@@ -132,9 +132,10 @@ async function form({ id }) {
   const load = async () => {
     const siteId = cur ? cur.site_id : project.value;
     const o = await GET('/labour/work-orders/options/' + siteId);
+    if (o.project_status !== 'active') { mount(body, empty('This project is ' + o.project_status_name.toLowerCase(), 'No work order can be raised or changed on it until the administrator makes it Active again.')); return; }
     const heads = o.work_heads.filter((x) => x.status === 'active' || (cur && cur.work_head_id === x.id));
-    if (!heads.length) { body.replaceChildren(empty('This project has no work heads yet', 'Add a work head on the project page first.', h('a', { class: 'btn', href: '#/labour/projects/' + siteId }, 'Open the project'))); return; }
-    if (!o.vendors.length) { body.replaceChildren(empty('There are no labour vendors yet', 'Add the vendor first.', h('a', { class: 'btn', href: '#/labour/vendors' }, 'Labour vendors'))); return; }
+    if (!heads.length) { mount(body, empty('This project has no work heads yet', 'Add a work head on the project page first.', h('a', { class: 'btn', href: '#/labour/projects/' + siteId }, 'Open the project'))); return; }
+    if (!o.vendors.length) { mount(body, empty('There are no labour vendors yet', 'Add the vendor first.', h('a', { class: 'btn', href: '#/labour/vendors' }, 'Labour vendors'))); return; }
     const locked = !!(cur && cur.number);                 // vendor and work head are fixed once it has a number
     const head = select(heads.map((x) => [x.id, x.name]), cur ? cur.work_head_id : heads[0].id, { disabled: locked });
     const vendor = select(o.vendors.map((v) => [v.id, v.name + ' (' + v.code + ')' + (v.status === 'incomplete' ? ', details incomplete' : '')]), cur ? cur.vendor_id : o.vendors[0].id, { disabled: locked });
@@ -176,7 +177,7 @@ async function form({ id }) {
       const saved = cur ? await PUT('/labour/work-orders/' + cur.id, out) : await POST('/labour/work-orders', Object.assign({ site_id: siteId }, out));
       location.hash = href(saved);
     }, 'Draft saved');
-    body.replaceChildren(
+    mount(body, 
       section('Work order', h('div', { class: 'form-grid' },
         field('Work head', head, { required: true, hint: locked ? 'Fixed once the work order has its number.' : 'A work order sits under one work head.' }),
         field('Vendor', vendor, { required: true }), field('Work order date', woDate, { required: true }), field('Start date', start, { required: true }),
@@ -193,7 +194,7 @@ async function form({ id }) {
         h('div', null, 'Work order value: ', total), h('div', null, h('a', { class: 'btn', href: cur ? href(cur) : '#/labour/work-orders' }, 'Cancel'), ' ', save)));
   };
   if (project) project.onchange = () => run(null, load);
-  view.replaceChildren(h('a', { class: 'back', href: cur ? href(cur) : '#/labour/work-orders' }, cur ? (cur.number || 'Draft work order') : 'All work orders'),
+  mount(view, h('a', { class: 'back', href: cur ? href(cur) : '#/labour/work-orders' }, cur ? (cur.number || 'Draft work order') : 'All work orders'),
     pageHead(cur ? 'Edit ' + (cur.number || 'draft work order') : 'New work order', 'Saved as a draft. The project manager submits it when it is complete.'),
     project ? section('Project', field('Project', project, { required: true })) : null, body);
   await load();

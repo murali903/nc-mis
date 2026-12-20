@@ -1,6 +1,6 @@
 // Masters: the work heads of a project, the sub-heads of a work head (typed or uploaded),
 // labour categories and the module's company settings.
-import { h, GET, POST, PUT, api, forgetCache, run, toast, icon, num, modal, field, select, section, pageHead, kv, empty, listTable } from '../lib.js';
+import { h, mount, GET, POST, PUT, api, forgetCache, run, toast, icon, num, modal, field, select, section, pageHead, kv, empty, listTable } from '../lib.js';
 
 export const masterRoutes = [['/labour/work-heads/:id', workHead], ['/labour/settings', settingsPage]];
 
@@ -13,7 +13,7 @@ export async function workHeadsCard(project) {
   const draw = async () => {
     const data = await GET('/labour/projects/' + project.id + '/work-heads');
     const editable = data.can_edit && project.status !== 'closed';
-    box.replaceChildren(section('Work heads',
+    mount(box, section('Work heads',
       h('p', { class: 'muted' }, 'A work head is a trade on this project, such as Shuttering or Brickwork. Each work order sits under one work head.'),
       data.work_heads.length ? listTable({
         columns: [{ key: 'name', label: 'Work head', render: (w) => h('strong', null, w.name) }, { key: 'sub_heads', label: 'Sub-heads', cls: 'num' },
@@ -58,7 +58,7 @@ async function workHead({ id }) {
       h('button', { class: 'btn sm', onclick: () => uploadDialog(w, draw) }, icon('upload', 15), 'Upload from a sheet'),
       h('button', { class: 'btn sm', onclick: () => run(null, async () => draw(await PUT('/labour/work-heads/' + w.id, { status: w.status === 'active' ? 'closed' : 'active' })), 'Saved') },
         w.status === 'active' ? 'Close this work head' : 'Reopen this work head')] : [];
-    view.replaceChildren(h('a', { class: 'back', href: '#/labour/projects/' + w.project.id }, w.project.code + ' · ' + w.project.name),
+    mount(view, h('a', { class: 'back', href: '#/labour/projects/' + w.project.id }, w.project.code + ' · ' + w.project.name),
       pageHead(w.name, 'Work head on ' + w.project.code, ...actions),
       section('Details', kv([['Project', w.project.code + ' · ' + w.project.name], ['Status', statusBadge(w.status)], ['Description', w.description]]),
         w.status === 'closed' ? h('p', { class: 'muted' }, 'No new work order can be raised on a closed work head.') : null),
@@ -101,13 +101,13 @@ function uploadDialog(w, done) {
     actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), save] });
   save.onclick = async () => {
     if (!file.files[0]) { toast('Choose a file first', 'err'); return; }
-    save.disabled = true; problems.replaceChildren();
+    save.disabled = true; mount(problems);
     try {
       const fd = new FormData(); fd.append('file', file.files[0]);
       const out = await api('POST', '/labour/work-heads/' + w.id + '/sub-heads/upload', fd);
       forgetCache(); m.close(); toast(out.added + ' sub-heads added'); done(out);
     } catch (e) {
-      problems.replaceChildren(h('div', { class: 'callout bad' }, icon('alert'), h('div', null, e.message || 'The file could not be uploaded')));
+      mount(problems, h('div', { class: 'callout bad' }, icon('alert'), h('div', null, e.message || 'The file could not be uploaded')));
     } finally { save.disabled = false; }
   };
 }
@@ -133,7 +133,7 @@ async function settingsPage() {
     save.onclick = () => run(save, async () => {
       sets = await PUT('/labour/settings', Object.fromEntries(Object.entries(inputs).map(([k, c]) => [k, c.value]))); draw();
     }, 'Saved');
-    view.replaceChildren(pageHead('Labour settings', 'Labour categories and the company-wide settings of the labour module.'),
+    mount(view, pageHead('Labour settings', 'Labour categories and the company-wide settings of the labour module.'),
       section('Labour categories', h('p', { class: 'muted' }, 'The types of worker counted in the daily labour entry and supplied on daily wages.'), catTable,
         cats.can_edit ? h('button', { class: 'btn primary sm', style: 'margin-top:12px', onclick: () => catDialog(null) }, icon('plus', 15), 'Add a category') : null),
       section('Company settings', h('div', { class: 'form-grid' }, fields), sets.can_edit ? save : h('p', { class: 'muted' }, 'The administrator changes these.')));

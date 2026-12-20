@@ -21,7 +21,7 @@ export function labourNav() {
   if (!s.installed || !s.member) return [];
   return [['Labour', [
     ['#/labour/work-orders', 'Work orders' + (s.waiting ? ' (' + s.waiting + ' waiting)' : ''), 'file', true],
-    ['#/labour', 'Labour projects', 'building', !!(s.projects && s.projects.length) || !!(s.can && s.can.see_projects)],
+    ['#/labour/projects', 'Labour projects', 'building', !!(s.projects && s.projects.length) || !!(s.can && s.can.see_projects)],
     ['#/labour/vendors', 'Labour vendors', 'store', !!(s.can && s.can.see_vendors)],
     ['#/labour/settings', 'Labour settings', 'sliders', !!(s.can && s.can.see_masters)],
     ['#/labour/setup', 'Labour roles and limits', 'shield', !!(s.can && s.can.setup)],

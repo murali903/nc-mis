@@ -46,6 +46,11 @@ class LabourLinks(unittest.TestCase):
         outside = [f.name for f in JS.glob("*.js") if re.search(r"""['"`]#/labour""", f.read_text(encoding="utf-8"))]
         self.assertEqual(outside, [])
 
+    def test_screens_are_drawn_with_mount_not_replaceChildren(self):
+        # replaceChildren prints a list or an empty slot as text ("[object HTMLDivElement]", "null"); mount() from lib.js does not
+        bad = [f.name for f in LABOUR.glob("*.js") if ".replaceChildren(" in f.read_text(encoding="utf-8")]
+        self.assertEqual(bad, [])
+
     def test_app_js_touches_the_module_in_one_import(self):
         text = (JS / "app.js").read_text(encoding="utf-8")
         self.assertEqual(len(re.findall(r"from './labour/", text)), 1)

@@ -1,6 +1,6 @@
 // Labour vendors (contractors): one list shared by every project.
 // PM, QS and Accounts edit the general details; only Accounts edits tax, bank, Tally and status.
-import { h, GET, POST, PUT, run, icon, modal, field, select, section, pageHead, listTable } from '../lib.js';
+import { h, mount, GET, POST, PUT, run, icon, modal, field, select, section, pageHead, listTable } from '../lib.js';
 
 export const vendorRoutes = [['/labour/vendors', vendorsPage]];
 
@@ -11,7 +11,7 @@ const group = (label, kids, hint) => h('div', { class: 'field' }, h('span', null
 async function vendorsPage() {
   const view = h('div');
   let data = await GET('/labour/vendors');
-  const draw = () => view.replaceChildren(
+  const draw = () => mount(view, 
     pageHead('Labour vendors', 'Labour contractors, shared by every project. A new vendor stays Incomplete until Accounts fills its tax and Tally details.',
       data.can.add ? h('button', { class: 'btn primary', onclick: () => vendorDialog(null) }, icon('plus', 16), 'Add a vendor') : null),
     listTable({

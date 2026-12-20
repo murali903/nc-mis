@@ -568,7 +568,9 @@ def form_options(ctx: Ctx, site_id: str) -> dict:
         hd["sub_heads"] = [{"id": s["id"], "name": s["name"], "unit": s["unit"], "boq_quantity": float(s["boq_quantity"])} for s in
                            db.rows(ctx.conn, "SELECT * FROM lb_sub_heads WHERE work_head_id=? AND active=1 ORDER BY lower(name)", (hd["id"],))]
     pms = [r["member_id"] for r in db.rows(ctx.conn, "SELECT member_id FROM lb_project_members WHERE site_id=? AND role='pm' AND active=1", (site_id,))]
-    return {"work_heads": heads,
+    site = db.row(ctx.conn, "SELECT * FROM sites WHERE id=?", (site_id,))
+    return {"project_status": team.project_status(site), "project_status_name": team.STATUS_NAMES[team.project_status(site)],
+            "work_heads": heads,
             "vendors": db.rows(ctx.conn, "SELECT id, code, name, status FROM lb_vendors WHERE company_id=? AND status<>'blocked' ORDER BY lower(name)", (ctx.company_id,)),
             "categories": db.rows(ctx.conn, "SELECT id, name FROM lb_labour_categories WHERE company_id=? AND active=1 ORDER BY sort_order, lower(name)", (ctx.company_id,)),
             "pms": [{"id": m, "name": _name(ctx, m)} for m in pms if m in ctx.members and ctx.members[m].active],
