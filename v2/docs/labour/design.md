@@ -106,6 +106,15 @@ screen behaves exactly as before.
 | `events` | Audit log, `type` prefixed `labour.`, with old and new values in the payload. | New rows only |
 | `request_keys` | Idempotent writes, through the existing `write()` wrapper. | New rows only |
 
+Known side effect of the four `sites` columns: two existing endpoints read sites
+with `SELECT s.*` (`GET /api/lookups` and the material PO detail), so once the
+migration is run their answers carry four extra keys (`client`, `start_date`,
+`tally_cost_centre`, `project_status`), empty until someone fills them. No
+existing screen reads them, and none is a money value, but a site's client name
+and Tally cost centre become readable by anyone who can already see that site.
+Closing this needs a change in shared code (naming the columns in those two
+queries), which is outside this module and is raised with the owner of that code.
+
 No shared column is renamed, dropped or retyped. No shared row is updated or
 deleted by this module, except the four new columns on `sites`.
 
@@ -429,7 +438,7 @@ Procedure, every time (Murali runs it; nothing is run against live by the develo
 
 | # | File | Adds | Status |
 |---|---|---|---|
-| 0001 | `0001_labour_foundation.sql` | `lb_schema_migrations`; four nullable columns on `sites`; `lb_project_members`, `lb_global_roles`, `lb_member_limits` | not written |
+| 0001 | `0001_labour_foundation.sql` | `lb_schema_migrations`; four nullable columns on `sites`; `lb_project_members`, `lb_global_roles`, `lb_member_limits` | written 20 Dec 2026; tested on SQLite (7 tests); not yet run on Postgres |
 | 0002 | `0002_labour_masters.sql` | work head names, work heads, sub-heads, labour categories (with seed rows), vendors, settings rows | not written |
 | 0003 | `0003_labour_work_orders.sql` | work orders, revisions, items, engineers | not written |
 | 0004 | `0004_labour_attendance.sql` | attendance days, entries, lines, revisions, absences | not written |
@@ -497,6 +506,7 @@ this branch, a draft pull request (never merged without discussion) is the route
 | T3 | 20 Dec 2026 | "Expired" is computed from the expiry date, not stored. | No job is needed to flip a status at midnight |
 | T4 | 20 Dec 2026 | Work order terms and items are stored per revision from the start, with only revision 0 written in Phase 1. | Phase 3 revisions then need no table change |
 | T5 | 20 Dec 2026 | Work order limits in `lb_member_limits`, not new columns on `members`. | Keeps the most-edited shared table untouched |
+| T6 | 20 Dec 2026 | Migration files are written for Postgres and applied to SQLite for tests by `labour/schema.py`, which skips `pg-only` blocks and handles `ADD/DROP COLUMN IF [NOT] EXISTS`. Each file refuses to run in a schema that has no `sites` and `members` tables. | One set of files for live and tests; a script can never create the tables in the wrong schema |
 
 ### Open points
 

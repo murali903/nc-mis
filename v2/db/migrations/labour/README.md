@@ -18,4 +18,22 @@ Each change is two files:
 5. Check the existing screens on the live address.
 6. If anything is wrong at step 3 or 5, run the rollback file on that schema.
 
-No scripts yet.
+## Before running any script
+
+In the same run, first choose the schema:
+
+```sql
+SET search_path TO mis_dev;   -- test
+-- or
+SET search_path TO mis;       -- live
+```
+
+Every script stops with "Wrong schema" if the chosen schema has no `sites` and
+`members` tables, so the labour tables cannot land in the wrong place.
+
+## Scripts
+
+| # | File | Adds |
+|---|---|---|
+| 0001 | `0001_labour_foundation.sql` | migration record table; four nullable columns on `sites`; labour team, head-office roles and work order limits tables |
+
