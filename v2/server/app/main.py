@@ -765,6 +765,12 @@ def comment(etype: str, eid: str, request: Request, data: dict = Body(...)):
     return write(request, go)
 
 
+# ------------------------------------------------------------------ labour module (v2/docs/labour/design.md)
+from .labour import router as labour_router  # noqa: E402
+
+labour_router.register(app, read, write)
+
+
 class _NoCacheStatic(StaticFiles):
     """Screens change often while this is under development: always revalidate."""
     async def get_response(self, path, scope):

@@ -36,13 +36,33 @@ def rollback_files() -> list[Path]:
     return sorted(MIGRATIONS_DIR.glob("[0-9]*.rollback.sql"), reverse=True)
 
 
+_SEEN: set = set()          # databases already found to have the tables (they do not go away while the app runs)
+
+
+def _where() -> str:
+    return "pg:" + db.PG_SCHEMA if db.USE_PG else "sqlite:" + str(db.DB_PATH)
+
+
 def installed(conn) -> bool:
-    """True when the labour tables exist on this database. Until then the module stays switched off."""
-    try:
-        conn.execute("SELECT 1 FROM lb_schema_migrations LIMIT 1")
+    """True when the labour tables exist on this database. Until then the module stays switched off.
+
+    Asks the catalogue instead of trying the table: on Postgres a failed statement would spoil the
+    caller's open transaction."""
+    key = _where()
+    if key in _SEEN:
         return True
-    except Exception:
-        return False
+    if db.USE_PG:
+        found = conn.execute("SELECT to_regclass('lb_schema_migrations') IS NOT NULL").fetchone()[0]
+    else:
+        found = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lb_schema_migrations'").fetchone() is not None
+    if found:
+        _SEEN.add(key)
+    return bool(found)
+
+
+def forget() -> None:
+    """Drops what `installed` remembers. For tests that roll the structure back."""
+    _SEEN.clear()
 
 
 def applied_versions(conn) -> list[int]:
@@ -61,6 +81,7 @@ def rollback(conn) -> None:
     """Runs every rollback script, newest first. For local SQLite and test schemas only."""
     for f in rollback_files():
         _run(conn, f.read_text(encoding="utf8"))
+    forget()
 
 
 def _strip_comments(sql: str) -> str:

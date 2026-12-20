@@ -1,6 +1,6 @@
 # Labour Bills and DLR module: technical design
 
-Status: Phase 1 in design. Branch `labour-module`. Nothing here is merged to `main`.
+Status: Phase 1 in build (step 2 of 7 done: roles, team and permissions). Branch `labour-module`. Nothing here is merged to `main`.
 Source requirements: "Labour Bills and DLR Module: Product Requirements", 14 Dec 2026
 (called "the PRD" below), as amended by the decisions in section 10.
 
@@ -43,6 +43,8 @@ v2/server/app/labour/            everything server-side for this module
                    head-office roles, scoping, and the money filter
   schema.py        applies the migration files to SQLite for local runs and
                    tests; reports whether the module's tables exist
+  team.py          project labour fields, the team on a project, head-office
+                   roles, work order limits (Admin)
   masters.py       work head names, work heads, sub-heads, labour categories,
                    settings
   vendors.py       labour vendor master
@@ -73,8 +75,8 @@ The module is kept out of shared files except for these, each a few lines:
 
 | Shared file | Change | Why |
 |---|---|---|
-| `v2/server/app/main.py` | import and include the labour router (2 lines) | makes `/api/labour/*` reachable |
-| `v2/web/js/app.js` | import the module's routes and add one menu group (about 3 lines) | makes the screens reachable |
+| `v2/server/app/main.py` | one import and one call, `labour_router.register(app, read, write)`, placed before the static mount (done) | makes `/api/labour/*` reachable and hands the module the app's own `read` and `write` wrappers |
+| `v2/web/js/app.js` | one import; `...labourRoutes` in the route list; `...labourNav()` in the menu; `await loadLabour()` in the two sign-in paths (done, 5 small edits) | makes the screens reachable; the menu group appears only for people with a labour role |
 | `requirements.txt` and `v2/server/requirements.txt` | add `openpyxl` to the runtime list (1 line each) | sub-head upload and Excel registers (D11) |
 | `vercel.json` | a `crons` block for the two reminder calls | D4 |
 
@@ -84,10 +86,13 @@ the code never changes the database (see section 7).
 
 ### If the tables are not there
 
-`schema.installed(conn)` checks for `lb_schema_migrations`. Until the migrations
-have been run, every `/api/labour/*` endpoint answers 503 "The labour module is
-not set up on this database yet", the menu group is hidden, and every existing
-screen behaves exactly as before.
+`schema.installed(conn)` asks the database catalogue for `lb_schema_migrations`.
+Until the migrations have been run, `GET /api/labour/status` answers
+`{"installed": false}`, every other `/api/labour/*` endpoint answers 404 "The
+labour module is not set up on this database yet", the menu group is hidden, and
+every existing screen behaves exactly as before. (404, not 503: the existing
+fuzz test requires that no endpoint ever answers 5xx, and on such a database the
+module does not exist.)
 
 ## 3. How it connects to shared tables
 
@@ -399,8 +404,8 @@ existing `{detail: "..."}` shape. This list is updated as endpoints are built.
 
 | Area | Endpoints |
 |---|---|
-| Module | `GET /status` (installed, caller's roles and projects) |
-| Team | `GET /projects`, `GET /projects/{site}`, `PUT /projects/{site}` (labour fields), `GET/PUT /projects/{site}/team`, `GET/PUT /global-roles`, `GET/PUT /limits` |
+| Module | `GET /status` (installed, caller's roles and projects) **built** |
+| Team | **built:** `GET /projects`, `GET /projects/{site}` (with team), `PUT /projects/{site}` (labour fields), `PUT /projects/{site}/team` (`{member_id, role}`; empty role takes the person off), `GET /people` (Admin: everyone, their head-office roles and limits), `PUT /global-roles` (`{member_id, role, on}`), `PUT /limits` (`{member_id, wo_limit, wo_unlimited}`) |
 | Masters | `GET/POST /work-head-names`, `GET/POST /projects/{site}/work-heads`, `PUT /work-heads/{id}`, `GET/POST /work-heads/{id}/sub-heads`, `PUT /sub-heads/{id}`, `POST /work-heads/{id}/sub-heads/upload`, `GET/POST/PUT /labour-categories`, `GET/PUT /settings` |
 | Vendors | `GET /vendors`, `GET /vendors/{id}`, `POST /vendors`, `PUT /vendors/{id}`, `PUT /vendors/{id}/accounts` |
 | Work orders | `GET /work-orders`, `GET /work-orders/{id}`, `POST /work-orders`, `PUT /work-orders/{id}`, `DELETE /work-orders/{id}` (own draft), `POST /work-orders/{id}/{submit, approve, return, take-over, cancel}`, `PUT /work-orders/{id}/engineers`, `GET /work-orders/{id}/pdf` |
@@ -467,8 +472,11 @@ In `v2/server/tests/labour/`, same style as the existing tests.
 | `test_wo_state.py` | every allowed and refused move of a work order; cancel only when nothing is recorded |
 | `test_dlr_state.py` | locking, R1 and R2 then closed, back-date cut-off, day approved only when complete |
 | `test_routing.py` | work order within and above the submitter's limit, take-over, DLR confirmer |
-| `test_scope.py` | each role on its own and on another project |
-| `test_money_filter.py` | no money key in any Site Engineer response |
+| `test_schema.py` | migrations add only what they should, run twice safely, roll back exactly (7 tests, passing) |
+| `test_scope.py` | each role on its own and on another project (11 tests, passing) |
+| `test_money_filter.py` | no money key in any Site Engineer response (5 tests, passing) |
+| `test_team.py` | team, head-office roles, limits, project fields, visibility, audit, junk input, module switched off (19 tests, passing) |
+| `test_web_links_labour.py` | every labour link has a page; no labour address outside the module folder (4 tests, passing) |
 | `test_journeys_labour.py` | end to end through the API on a fresh database |
 | `test_existing_untouched.py` | the existing endpoints answer the same with the module installed and not installed |
 
@@ -506,6 +514,10 @@ this branch, a draft pull request (never merged without discussion) is the route
 | T3 | 20 Dec 2026 | "Expired" is computed from the expiry date, not stored. | No job is needed to flip a status at midnight |
 | T4 | 20 Dec 2026 | Work order terms and items are stored per revision from the start, with only revision 0 written in Phase 1. | Phase 3 revisions then need no table change |
 | T5 | 20 Dec 2026 | Work order limits in `lb_member_limits`, not new columns on `members`. | Keeps the most-edited shared table untouched |
+| T7 | 20 Dec 2026 | The router is attached by `register(app, read, write)` rather than importing `main`. | Avoids a circular import and keeps the module on the app's own sign-in, transaction and repeat-safe-write wrappers |
+| T8 | 20 Dec 2026 | An uninstalled module answers 404, not 503. | The existing fuzz test fails the build on any 5xx answer |
+| T9 | 20 Dec 2026 | Removing someone from a project sets their row inactive; it is not deleted. Head-office role rows are deleted when switched off; both are in the audit log with old and new values. | History of project assignments is kept; "no deletion" applies to records, not to switches |
+| T10 | 20 Dec 2026 | Admin can set the module up and see every project but cannot draft, submit, enter or edit masters. | PRD: Admin does users, assignments, masters and settings only |
 | T6 | 20 Dec 2026 | Migration files are written for Postgres and applied to SQLite for tests by `labour/schema.py`, which skips `pg-only` blocks and handles `ADD/DROP COLUMN IF [NOT] EXISTS`. Each file refuses to run in a schema that has no `sites` and `members` tables. | One set of files for live and tests; a script can never create the tables in the wrong schema |
 
 ### Open points

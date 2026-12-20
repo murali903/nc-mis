@@ -7,8 +7,9 @@ import { stockRoutes } from './pages-stock.js';
 import { adminRoutes } from './pages-admin.js';
 import { accountRoutes } from './pages-account.js';
 import { authView, authMode } from './pages-auth.js';
+import { labourRoutes, labourNav, loadLabour } from './labour/index.js';
 
-const routes = [...dashboardRoutes, ...indentRoutes, ...poRoutes, ...stockRoutes, ...adminRoutes, ...accountRoutes];
+const routes = [...dashboardRoutes, ...indentRoutes, ...poRoutes, ...stockRoutes, ...adminRoutes, ...accountRoutes, ...labourRoutes];
 const root = $('#root');
 let shell = null, badge = { approvals: 0 };
 
@@ -47,6 +48,7 @@ function navItems() {
       ['#/receipts', 'Receipts (GRN)', 'package', true], ['#/local', 'Local purchases', 'bag', true]]],
     ['Procurement', [['#/vendors', 'Vendors', 'store', canAny('vendor.manage', 'po.create', 'po.view_company', 'admin.manage')]]],
     ['Insight', [['#/reports', 'Reports', 'chart', REPORTS()]]],
+    ...labourNav(),
     ['Administration', [['#/admin/people', 'People and reporting', 'users', can('admin.manage')], ['#/admin/org', 'Sites and offices', 'building', can('admin.manage')], ['#/admin/addresses', 'Office addresses', 'store', can('admin.manage')],
       ['#/admin/roles', 'Roles and limits', 'shield', can('admin.manage')], ['#/admin/settings', 'Settings', 'sliders', can('admin.manage')],
       ['#/admin/activity', 'Activity log', 'history', REPORTS()]]],
@@ -189,13 +191,13 @@ async function render(quiet) {
 }
 
 async function signedIn(user) {
-  S.me = user; GET('/dashboard').catch(() => {}); await loadLookups().catch(() => null);   // not allowed until a temporary password is replaced GET('/catalogue').then(setCatalogue).catch(() => {});
+  S.me = user; GET('/dashboard').catch(() => {}); await loadLookups().catch(() => null); await loadLabour();   // not allowed until a temporary password is replaced GET('/catalogue').then(setCatalogue).catch(() => {});
   buildShell(); location.hash = user.must_change_password ? '#/account' : '#/'; render(); warm();
 }
 
 async function start() {
   if (session.token && !S.me) {
-    try { GET('/dashboard').catch(() => {}); const lk = loadLookups().catch(() => null); S.me = await GET('/me'); await lk; GET('/catalogue').then(setCatalogue).catch(() => {}); } catch (e) { session.set(null); }
+    try { GET('/dashboard').catch(() => {}); const lk = loadLookups().catch(() => null); S.me = await GET('/me'); await lk; await loadLabour(); GET('/catalogue').then(setCatalogue).catch(() => {}); } catch (e) { session.set(null); }
   }
   if (!S.me) {
     shell = null;
