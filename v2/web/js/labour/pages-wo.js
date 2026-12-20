@@ -56,6 +56,11 @@ async function one({ id }) {
         if (r) post('take-over', { remarks: r }, 'It is now waiting on you');
       } }, 'Take over') : null,
       act('assign_engineers') ? h('button', { class: 'btn', onclick: () => engineersDialog(w, draw) }, icon('users', 15), 'Site engineers') : null,
+      act('attach_provisional') ? h('button', { class: 'btn', onclick: async () => {
+        if (await confirmBox({ title: 'Attach provisional entries?', text: w.provisional_entries + ' labour entr' + (w.provisional_entries === 1 ? 'y was' : 'ies were') + ' recorded for this vendor before the work order was approved. Attaching makes them count like any other attendance.', confirm: 'Attach' })) {
+          run(null, async () => { await POST('/labour/work-orders/' + w.id + '/attach-provisional', {}); draw(await GET('/labour/work-orders/' + w.id)); }, 'Attached');
+        }
+      } }, 'Attach ' + w.provisional_entries + ' provisional') : null,
       money(w) ? h('button', { class: 'btn', onclick: (e) => run(e.currentTarget, () => openPdf(w)) }, icon('file', 15), 'View PDF') : null,
       act('cancel') ? h('button', { class: 'btn danger', onclick: async () => {
         const r = await askRemarks({ title: 'Cancel ' + w.number, label: 'Reason for cancelling', confirm: 'Cancel the work order', danger: true, hint: 'A cancelled work order keeps its number and cannot be brought back.' });

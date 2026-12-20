@@ -1,6 +1,6 @@
 # Labour Bills and DLR module: technical design
 
-Status: Phase 1 in build (step 4 of 7 done: roles and team; masters and vendors; work orders). Branch `labour-module`. Nothing here is merged to `main`.
+Status: Phase 1 in build (step 5 of 7 done: roles and team; masters and vendors; work orders; daily labour entry). Branch `labour-module`. Nothing here is merged to `main`.
 Source requirements: "Labour Bills and DLR Module: Product Requirements", 14 Dec 2026
 (called "the PRD" below), as amended by the decisions in section 10.
 
@@ -416,8 +416,8 @@ existing `{detail: "..."}` shape. This list is updated as endpoints are built.
 | Masters | **built:** `GET/POST /work-head-names`, `GET/POST /projects/{site}/work-heads`, `GET/PUT /work-heads/{id}` (GET includes its sub-heads), `POST /work-heads/{id}/sub-heads`, `PUT /sub-heads/{id}`, `POST /work-heads/{id}/sub-heads/upload` (multipart `file`, .xlsx or .csv, all or nothing), `GET/POST /labour-categories`, `PUT /labour-categories/{id}`, `GET/PUT /settings` |
 | Vendors | **built:** `GET /vendors`, `GET /vendors/pick` (id, code, name only: all a Site Engineer gets), `GET /vendors/{id}`, `POST /vendors` (general fields), `PUT /vendors/{id}` (general fields need PM, QS or Accounts; tax, bank, Tally and status fields in the same call need Accounts) |
 | Work orders | **built:** `GET /work-orders` (also lists the projects the caller may draft on), `GET /work-orders/options/{site}` (what the form needs), `GET /work-orders/{id}`, `POST /work-orders`, `PUT /work-orders/{id}` (draft only), `DELETE /work-orders/{id}` (own never-submitted draft), `POST /work-orders/{id}/{submit, approve, return, take-over, cancel}` (`{remarks}`), `PUT /work-orders/{id}/engineers` (`{member_ids}`), `GET /work-orders/{id}/pdf` (refused for a caller who may not see money) |
-| Daily entry | `GET /projects/{site}/days/{date}/my` (my vendors), `PUT /entries` (save one entry with its lines), `POST /entries/copy-yesterday`, `POST /projects/{site}/days/{date}/no-work`, `POST /entries/provisional`, `POST /work-orders/{id}/attach-provisional` |
-| Status board | `GET /projects/{site}/days/{date}/board`, `POST .../remind`, `POST .../mark-absent` |
+| Daily entry | **built:** `GET /projects/{site}/days/{date}/my` (my vendors, what is saved, and the previous day's lines to copy; `?engineer_id=` for a PM or QS filling on behalf), `PUT /entries` (save or change one entry with its lines), `POST /entries/provisional`, `DELETE /entries/{id}` (an unconfirmed provisional entry only), `POST /projects/{site}/days/{date}/no-work` (`{reason, note}`; empty reason removes the mark), `POST /work-orders/{id}/attach-provisional`. Copy-yesterday is done on the screen from the `previous` lines; there is no separate endpoint |
+| Status board | **built:** `GET /projects/{site}/days/{date}/board`, `POST .../remind` (`{member_id}`), `POST .../mark-absent` (`{member_id, absent}`) |
 | DLR | `POST /projects/{site}/days/{date}/confirm`, `POST .../revisions`, `POST /revisions/{id}/{approve, return}`, `GET /projects/{site}/days/{date}/dlr`, `GET .../dlr.pdf`, `GET /projects/{site}/calendar?month=`, `GET /dlr/all-projects?date=`, `GET /projects/{site}/register.xlsx?month=&vendor=` |
 | Jobs | `POST /jobs/reminders?slot=0930` and `?slot=1000`, called by the scheduler with a shared secret |
 
@@ -452,8 +452,8 @@ Procedure, every time (Murali runs it; nothing is run against live by the develo
 |---|---|---|---|
 | 0001 | `0001_labour_foundation.sql` | `lb_schema_migrations`; four nullable columns on `sites`; `lb_project_members`, `lb_global_roles`, `lb_member_limits` | run on `mis_test` (with rollback) and `mis_dev` on 20 Dec 2026; old screens checked on the preview; **not on live** |
 | 0002 | `0002_labour_masters.sql` | work head names, work heads, sub-heads, labour categories (nine starting rows per company), vendors. Settings need no rows: defaults are in code and only changed values are stored | run on `mis_dev` on 20 Dec 2026 and checked on the preview; **not on live** |
-| 0003 | `0003_labour_work_orders.sql` | work orders, revisions, items, engineers | written 20 Dec 2026; tested on SQLite; not yet run on Postgres |
-| 0004 | `0004_labour_attendance.sql` | attendance days, entries, lines, revisions, absences | not written |
+| 0003 | `0003_labour_work_orders.sql` | work orders, revisions, items, engineers | run on `mis_dev` on 20 Dec 2026 and checked on the preview; **not on live** |
+| 0004 | `0004_labour_attendance.sql` | attendance days, entries, lines, revisions, absences (the revisions table is used from step 6) | written 21 Dec 2026; tested on SQLite; not yet run on Postgres |
 
 ## 8. Scheduler and email
 
@@ -489,6 +489,9 @@ In `v2/server/tests/labour/`, same style as the existing tests.
 | `test_wo_state.py` | expiry date, shown status, amounts to the paisa, item rules, what each status allows (8 tests, passing) |
 | `test_work_orders.py` | drafting, submitting, routing by limit, approving by someone off the project, returning, take-over, cancelling, engineers, what each role sees, BOQ warning, junk input (31 tests, passing) |
 | `test_pdf.py` | the printed work order carries the right figures; a draft says so; none for a Site Engineer (3 tests, passing) |
+| `test_mandays.py` | man-day arithmetic, PRW and NMR kept apart (5 tests, passing) |
+| `test_dlr_state.py` | what a day looks like, back-date window, when an entry may change, no-work, missing assignments, revision limits (8 tests, passing) |
+| `test_attendance.py` | entering, on behalf, two engineers on one vendor, daily-wage rules, dates, no-work day, provisional vendors and attaching them, the entry screen, the board, remind, mark absent, junk input (25 tests, passing) |
 | `test_web_links_labour.py` | every labour link has a page; no labour address outside the module folder (4 tests, passing) |
 | `test_journeys_labour.py` | end to end through the API on a fresh database |
 | `test_existing_untouched.py` | the existing endpoints answer the same with the module installed and not installed |
@@ -546,6 +549,14 @@ this branch, a draft pull request (never merged without discussion) is the route
 | T23 | 20 Dec 2026 | No printed work order for a caller who may not see money. | A work order with blank rates would look like a real zero-value document |
 | T24 | 20 Dec 2026 | The work order PDF reuses the letterhead and table helpers of `app/pdfdocs.py`, imported in `labour/pdf.py` only. | One look for every company document; `test_pdf.py` fails if a helper changes |
 | T25 | 20 Dec 2026 | The screens fetch the PDF with the sign-in header and open it from memory. | No sign-in token in any address |
+| A1.3a | 20 Dec 2026 | With engineers on one work order reporting to different bosses, each boss confirms only their own engineers' entries; the day is approved when all are confirmed and nothing is missing. | Murali |
+| T26 | 21 Dec 2026 | An entry's confirmer is fixed when the entry is first saved: the nearest active person above the engineer it belongs to. | A later change to the reporting line does not move entries already waiting |
+| T27 | 21 Dec 2026 | A PM or QS may enter for any active work order of the project as themselves, as well as on behalf of an assigned engineer. | A work order with nobody assigned can still be filled; such entries are confirmed by the PM's or QS's own boss |
+| T28 | 21 Dec 2026 | A provisional entry is refused when the vendor already has an active work order under that work head, and takes no daily-wage (NMR) counts. | Labour goes against the work order when there is one; NMR needs a work order item |
+| T29 | 21 Dec 2026 | A provisional entry can be removed by whoever it belongs to (or a PM or QS) while unconfirmed; an entry against a work order is never removed, only changed or marked "no labour". | A wrong vendor picked by mistake must be undoable; a work order's day must not silently lose an assignment's entry |
+| T30 | 21 Dec 2026 | "Mark absent" records the absence and notifies the QS (or PM); the absent engineer's vendors are then filled on his behalf. It does not reassign the work orders. | PRD: for that day only |
+| T31 | 21 Dec 2026 | The photo on an entry is not built in step 5; the column is there. | The existing document endpoint only lets the uploader open an unattached file; a proper route comes with the DLR in step 6 |
+| T32 | 21 Dec 2026 | A work order with labour recorded against it cannot be cancelled. | PRD: cancel only if no attendance exists (the check was a placeholder until the attendance tables existed) |
 | T6 | 20 Dec 2026 | Migration files are written for Postgres and applied to SQLite for tests by `labour/schema.py`, which skips `pg-only` blocks and handles `ADD/DROP COLUMN IF [NOT] EXISTS`. Each file refuses to run in a schema that has no `sites` and `members` tables. | One set of files for live and tests; a script can never create the tables in the wrong schema |
 
 ### Open points
@@ -556,5 +567,4 @@ this branch, a draft pull request (never merged without discussion) is the route
 | A1.4 | Is "take over by anyone above" enough, or is date-range delegation to Lokesh and Vijay Bhaskar needed? | Take-over only |
 | A1.5 | Does routing start above the PM when the PM submits? | Routing starts from whoever submits (built this way) |
 | N1a | Work order number format | `CIF/WO/014` |
-| A1.3a | Two engineers on one work order with different bosses: more than one confirmer per day | Each boss confirms their own engineers' entries; to be confirmed before the daily entry screens are built |
 | V1 | Vercel plan and its cron limits | To be confirmed by Murali |

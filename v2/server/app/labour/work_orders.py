@@ -183,6 +183,11 @@ def _detail(ctx: Ctx, a: scope.Access, wo: dict) -> dict:
         "warnings": _warnings(ctx, wo, items),
         "actions": _actions(ctx, a, wo, value, limits(ctx)),
     })
+    if wo["status"] == ws.ACTIVE and _table_exists(ctx.conn, "lb_attendance_entries"):
+        from . import attendance                   # imported here: attendance is a later layer
+        out["provisional_entries"] = attendance.provisional_count(ctx, wo)
+        if out["provisional_entries"] and a.can(scope.WO_SUBMIT, wo["site_id"]):
+            out["actions"].append("attach_provisional")
     return acc.shaped(a, out, wo["site_id"]) if a.any else out
 
 

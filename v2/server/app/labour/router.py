@@ -10,7 +10,7 @@ from fastapi import Body, FastAPI, File, Request, UploadFile
 from fastapi.responses import Response
 
 from ..core import NotFound
-from . import access, masters, pdf, sheets, team, vendors, work_orders
+from . import access, attendance, masters, pdf, sheets, team, vendors, work_orders
 
 PREFIX = "/api/labour"
 
@@ -166,6 +166,7 @@ def register(app: FastAPI, app_read, app_write) -> None:
         "return": lambda ctx, wo_id, d: work_orders.send_back(ctx, wo_id, d.get("remarks")),
         "take-over": lambda ctx, wo_id, d: work_orders.take_over(ctx, wo_id, d.get("remarks")),
         "cancel": lambda ctx, wo_id, d: work_orders.cancel(ctx, wo_id, d.get("remarks")),
+        "attach-provisional": lambda ctx, wo_id, d: attendance.attach_provisional(ctx, wo_id),
     }
 
     @app.post(PREFIX + "/work-orders/{wo_id}/{action}")
@@ -184,3 +185,38 @@ def register(app: FastAPI, app_read, app_write) -> None:
         blob, name = read(request, lambda ctx: pdf.work_order_pdf(ctx, wo_id))
         return Response(content=blob, media_type="application/pdf", headers={
             "Content-Disposition": '%s; filename="%s.pdf"' % ("attachment" if download else "inline", name), "Cache-Control": "no-store"})
+
+    # ------------------------------------------------------------------ daily labour entry
+    DAY = PREFIX + "/projects/{site_id}/days/{day}"
+
+    @app.get(DAY + "/my")
+    def labour_my_day(site_id: str, day: str, request: Request, engineer_id: str = ""):
+        return read(request, lambda ctx: attendance.my_day(ctx, site_id, day, engineer_id or None))
+
+    @app.put(PREFIX + "/entries")
+    def labour_entry_save(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: attendance.save_entry(ctx, data))
+
+    @app.post(PREFIX + "/entries/provisional")
+    def labour_entry_provisional(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: attendance.save_provisional(ctx, data))
+
+    @app.delete(PREFIX + "/entries/{entry_id}")
+    def labour_entry_delete(entry_id: str, request: Request):
+        return write(request, lambda ctx: attendance.delete_provisional(ctx, entry_id))
+
+    @app.post(DAY + "/no-work")
+    def labour_no_work(site_id: str, day: str, request: Request, data: dict = Body(default={})):
+        return write(request, lambda ctx: attendance.set_no_work(ctx, site_id, day, data))
+
+    @app.get(DAY + "/board")
+    def labour_board(site_id: str, day: str, request: Request):
+        return read(request, lambda ctx: attendance.board(ctx, site_id, day))
+
+    @app.post(DAY + "/remind")
+    def labour_remind(site_id: str, day: str, request: Request, data: dict = Body(default={})):
+        return write(request, lambda ctx: attendance.remind(ctx, site_id, day, data))
+
+    @app.post(DAY + "/mark-absent")
+    def labour_mark_absent(site_id: str, day: str, request: Request, data: dict = Body(default={})):
+        return write(request, lambda ctx: attendance.mark_absent(ctx, site_id, day, data))

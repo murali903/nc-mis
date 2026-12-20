@@ -37,8 +37,9 @@ class LabourLinks(unittest.TestCase):
         for f in LABOUR.glob("*.js"):
             for m in re.finditer(r"""['"`]#(/[a-z][^'"`?$]*)""", f.read_text(encoding="utf-8")):
                 path = m.group(1)
-                probe = path + "x" if path.endswith("/") else path
-                if not fits(probe, pats):
+                # an address ending in "/" has an id added after it, and sometimes a second part (a date, "edit")
+                probes = [path + "x", path + "x/x"] if path.endswith("/") else [path]
+                if not any(fits(p, pats) for p in probes):
                     missing.append((f.name, path))
         self.assertEqual(missing, [])
 

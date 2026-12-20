@@ -7,6 +7,7 @@ import { teamRoutes } from './pages-team.js';
 import { masterRoutes } from './pages-masters.js';
 import { vendorRoutes } from './pages-vendors.js';
 import { woRoutes } from './pages-wo.js';
+import { entryRoutes } from './pages-entry.js';
 import { L } from './state.js';
 
 export async function loadLabour() {
@@ -14,12 +15,14 @@ export async function loadLabour() {
   return L.status;
 }
 
-export const labourRoutes = [...teamRoutes, ...masterRoutes, ...vendorRoutes, ...woRoutes];
+export const labourRoutes = [...teamRoutes, ...masterRoutes, ...vendorRoutes, ...woRoutes, ...entryRoutes];
 
 export function labourNav() {
   const s = L.status;
   if (!s.installed || !s.member) return [];
   return [['Labour', [
+    ['#/labour/entry', 'Daily labour entry', 'users', !!(s.can && s.can.enter)],
+    ['#/labour/board', 'DLR status board', 'grid', !!(s.can && s.can.board)],
     ['#/labour/work-orders', 'Work orders' + (s.waiting ? ' (' + s.waiting + ' waiting)' : ''), 'file', true],
     ['#/labour/projects', 'Labour projects', 'building', !!(s.projects && s.projects.length) || !!(s.can && s.can.see_projects)],
     ['#/labour/vendors', 'Labour vendors', 'store', !!(s.can && s.can.see_vendors)],
