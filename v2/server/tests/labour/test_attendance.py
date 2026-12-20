@@ -117,8 +117,9 @@ class Entry(LabourCase):
         self.assertEqual((e["engineer_name"], e["entered_by_name"], e["on_behalf_of_name"]), ("Shiva", "QS", "Shiva"))
         with self.assertRaises(RuleError):
             self.entry("qs", engineer_id="se2")                        # not assigned to this work order
-        own = self.entry("pm")                                          # or enters as himself
-        self.assertEqual((own["engineer_name"], own["confirmer_name"]), ("Project Manager", "Lokesh"))
+        with self.assertRaises(RuleError):
+            self.entry("pm")                                            # never under his own name: the engineer could enter the same labour again
+        self.assertEqual(att.my_day(self.as_("pm"), "cif", day())["work_orders"], [])
 
     def test_only_against_an_active_work_order(self):
         wo.cancel(self.as_("pm"), self.wo, "wrong vendor")

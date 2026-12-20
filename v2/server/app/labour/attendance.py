@@ -107,7 +107,9 @@ def _who(ctx: Ctx, a: scope.Access, site_id: str, engineer_id, assigned: list[st
     acc.need(a, scope.ENTRY_ENTER, site_id, "enter daily labour")
     behalf = a.can(scope.ENTRY_ON_BEHALF, site_id)
     if engineer_id in (None, "", ctx.id):
-        if not behalf and ctx.id not in assigned:
+        if ctx.id not in assigned:
+            if behalf:      # an entry always belongs to an assigned engineer, or the same labour could be counted twice
+                raise RuleError("This work order is not assigned to you. Open the DLR status board and use Fill on behalf for its site engineer.")
             raise Forbidden("This work order is not assigned to you")
         return ctx.id, None
     if not behalf:
@@ -365,7 +367,7 @@ def my_day(ctx: Ctx, site_id, day, engineer_id=None) -> dict:
         if who not in ctx.members:
             raise RuleError("Choose a site engineer")
     row = day_row(ctx, site["id"], day)
-    orders = [w for w in active_work_orders(ctx, site["id"]) if who in w["engineers"] or (behalf and who == ctx.id)]
+    orders = [w for w in active_work_orders(ctx, site["id"]) if who in w["engineers"]]
     for w in orders:
         e = row and db.row(ctx.conn, "SELECT * FROM lb_attendance_entries WHERE day_id=? AND wo_id=? AND engineer_id=?", (row["id"], w["id"], who))
         w["entry"] = entry_out(ctx, e) if e else None

@@ -557,6 +557,7 @@ this branch, a draft pull request (never merged without discussion) is the route
 | T30 | 21 Dec 2026 | "Mark absent" records the absence and notifies the QS (or PM); the absent engineer's vendors are then filled on his behalf. It does not reassign the work orders. | PRD: for that day only |
 | T31 | 21 Dec 2026 | The photo on an entry is not built in step 5; the column is there. | The existing document endpoint only lets the uploader open an unattached file; a proper route comes with the DLR in step 6 |
 | T32 | 21 Dec 2026 | A work order with labour recorded against it cannot be cancelled. | PRD: cancel only if no attendance exists (the check was a placeholder until the attendance tables existed) |
+| T33 | 20 Dec 2026 | An entry always belongs to a Site Engineer assigned to the work order. A PM or QS can no longer save one under their own name; they use "Fill on behalf" from the status board. | Found on the preview: a PM's own entry left the engineer showing as pending, and the engineer could then enter the same labour again (double count) |
 | T6 | 20 Dec 2026 | Migration files are written for Postgres and applied to SQLite for tests by `labour/schema.py`, which skips `pg-only` blocks and handles `ADD/DROP COLUMN IF [NOT] EXISTS`. Each file refuses to run in a schema that has no `sites` and `members` tables. | One set of files for live and tests; a script can never create the tables in the wrong schema |
 
 ### Open points

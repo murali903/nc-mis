@@ -54,7 +54,7 @@ async function entry({ site, day, query }) {
         } }, icon('trash', 16)) : null),
       h('div', { class: 'chips', style: 'margin-top:8px' }, p.lines.map((l) => h('span', { class: 'chip' }, l.name + ' ' + (l.prw_full + (l.prw_half ? ' + ' + l.prw_half + ' half' : '')))))));
     mount(view, pageHead('Daily labour entry', m.on_behalf ? 'On behalf of ' + m.engineer.name : 'Your vendors for the day'), head, notes,
-      cards.length ? cards : (locked ? null : empty('No vendors assigned to you', 'The project manager assigns site engineers to each work order. Until then there is nothing to fill here.')),
+      cards.length ? cards : (locked ? null : (m.can_fill_on_behalf && !m.on_behalf ? empty('No vendors assigned to you', 'To enter for a site engineer, open the DLR status board and use Fill on behalf.') : empty('No vendors assigned to you', 'The project manager assigns site engineers to each work order. Until then there is nothing to fill here.'))),
       prov.length ? h('h3', { style: 'margin:18px 0 10px' }, 'Provisional (no work order)') : null, prov,
       locked ? null : h('button', { class: 'btn', style: 'margin-top:6px', onclick: () => provisionalDialog(m, () => refresh()) }, icon('plus', 15), 'Add provisional vendor'),
       locked ? null : h('p', { class: 'muted small', style: 'margin-top:8px' }, 'For a vendor working on site whose work order is not approved yet. The vendor must already be in the list.'));
