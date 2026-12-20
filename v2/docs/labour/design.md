@@ -1,6 +1,6 @@
 # Labour Bills and DLR module: technical design
 
-Status: Phase 1 in build (step 2 of 7 done: roles, team and permissions). Branch `labour-module`. Nothing here is merged to `main`.
+Status: Phase 1 in build (step 3 of 7 done: roles and team; masters and vendors). Branch `labour-module`. Nothing here is merged to `main`.
 Source requirements: "Labour Bills and DLR Module: Product Requirements", 14 Dec 2026
 (called "the PRD" below), as amended by the decisions in section 10.
 
@@ -45,8 +45,11 @@ v2/server/app/labour/            everything server-side for this module
                    tests; reports whether the module's tables exist
   team.py          project labour fields, the team on a project, head-office
                    roles, work order limits (Admin)
-  masters.py       work head names, work heads, sub-heads, labour categories,
-                   settings
+  inputs.py        reading form values: text, dates, money, quantities, PAN,
+                   GSTIN, mobile; every one refuses with a message, never crashes
+  masters.py       work head names, work heads, sub-heads (typed or uploaded),
+                   labour categories, settings
+  sheets.py        reading a table out of an uploaded .xlsx or .csv file
   vendors.py       labour vendor master
   work_orders.py   work order use-cases: draft, submit, approve, return, cancel,
                    engineer assignment
@@ -77,7 +80,7 @@ The module is kept out of shared files except for these, each a few lines:
 |---|---|---|
 | `v2/server/app/main.py` | one import and one call, `labour_router.register(app, read, write)`, placed before the static mount (done) | makes `/api/labour/*` reachable and hands the module the app's own `read` and `write` wrappers |
 | `v2/web/js/app.js` | one import; `...labourRoutes` in the route list; `...labourNav()` in the menu; `await loadLabour()` in the two sign-in paths (done, 5 small edits) | makes the screens reachable; the menu group appears only for people with a labour role |
-| `requirements.txt` and `v2/server/requirements.txt` | add `openpyxl` to the runtime list (1 line each) | sub-head upload and Excel registers (D11) |
+| `requirements.txt` and `v2/server/requirements.txt` | `openpyxl` added to the runtime list (done; it was a test-only dependency) | sub-head upload and Excel registers (D11) |
 | `vercel.json` | a `crons` block for the two reminder calls | D4 |
 
 Nothing else in shared code is edited. In particular `db.py` is not touched: the
@@ -86,11 +89,15 @@ the code never changes the database (see section 7).
 
 ### If the tables are not there
 
-`schema.installed(conn)` asks the database catalogue for `lb_schema_migrations`.
-Until the migrations have been run, `GET /api/labour/status` answers
+`schema.installed(conn)` is true only when every migration this build of the code
+needs is recorded in `lb_schema_migrations` (it asks the catalogue first, then
+reads the table). Until all of them have been run, `GET /api/labour/status` answers
 `{"installed": false}`, every other `/api/labour/*` endpoint answers 404 "The
 labour module is not set up on this database yet", the menu group is hidden, and
-every existing screen behaves exactly as before. (404, not 503: the existing
+every existing screen behaves exactly as before. This also covers a newer build
+meeting an older database: after a deployment that needs migration N, the whole
+module is off until N has been run, and `status` lists `pending_migrations`.
+(404, not 503: the existing
 fuzz test requires that no endpoint ever answers 5xx, and on such a database the
 module does not exist.)
 
@@ -406,8 +413,8 @@ existing `{detail: "..."}` shape. This list is updated as endpoints are built.
 |---|---|
 | Module | `GET /status` (installed, caller's roles and projects) **built** |
 | Team | **built:** `GET /projects`, `GET /projects/{site}` (with team), `PUT /projects/{site}` (labour fields), `PUT /projects/{site}/team` (`{member_id, role}`; empty role takes the person off), `GET /people` (Admin: everyone, their head-office roles and limits), `PUT /global-roles` (`{member_id, role, on}`), `PUT /limits` (`{member_id, wo_limit, wo_unlimited}`) |
-| Masters | `GET/POST /work-head-names`, `GET/POST /projects/{site}/work-heads`, `PUT /work-heads/{id}`, `GET/POST /work-heads/{id}/sub-heads`, `PUT /sub-heads/{id}`, `POST /work-heads/{id}/sub-heads/upload`, `GET/POST/PUT /labour-categories`, `GET/PUT /settings` |
-| Vendors | `GET /vendors`, `GET /vendors/{id}`, `POST /vendors`, `PUT /vendors/{id}`, `PUT /vendors/{id}/accounts` |
+| Masters | **built:** `GET/POST /work-head-names`, `GET/POST /projects/{site}/work-heads`, `GET/PUT /work-heads/{id}` (GET includes its sub-heads), `POST /work-heads/{id}/sub-heads`, `PUT /sub-heads/{id}`, `POST /work-heads/{id}/sub-heads/upload` (multipart `file`, .xlsx or .csv, all or nothing), `GET/POST /labour-categories`, `PUT /labour-categories/{id}`, `GET/PUT /settings` |
+| Vendors | **built:** `GET /vendors`, `GET /vendors/pick` (id, code, name only: all a Site Engineer gets), `GET /vendors/{id}`, `POST /vendors` (general fields), `PUT /vendors/{id}` (general fields need PM, QS or Accounts; tax, bank, Tally and status fields in the same call need Accounts) |
 | Work orders | `GET /work-orders`, `GET /work-orders/{id}`, `POST /work-orders`, `PUT /work-orders/{id}`, `DELETE /work-orders/{id}` (own draft), `POST /work-orders/{id}/{submit, approve, return, take-over, cancel}`, `PUT /work-orders/{id}/engineers`, `GET /work-orders/{id}/pdf` |
 | Daily entry | `GET /projects/{site}/days/{date}/my` (my vendors), `PUT /entries` (save one entry with its lines), `POST /entries/copy-yesterday`, `POST /projects/{site}/days/{date}/no-work`, `POST /entries/provisional`, `POST /work-orders/{id}/attach-provisional` |
 | Status board | `GET /projects/{site}/days/{date}/board`, `POST .../remind`, `POST .../mark-absent` |
@@ -443,8 +450,8 @@ Procedure, every time (Murali runs it; nothing is run against live by the develo
 
 | # | File | Adds | Status |
 |---|---|---|---|
-| 0001 | `0001_labour_foundation.sql` | `lb_schema_migrations`; four nullable columns on `sites`; `lb_project_members`, `lb_global_roles`, `lb_member_limits` | written 20 Dec 2026; tested on SQLite (7 tests); not yet run on Postgres |
-| 0002 | `0002_labour_masters.sql` | work head names, work heads, sub-heads, labour categories (with seed rows), vendors, settings rows | not written |
+| 0001 | `0001_labour_foundation.sql` | `lb_schema_migrations`; four nullable columns on `sites`; `lb_project_members`, `lb_global_roles`, `lb_member_limits` | run on `mis_test` (with rollback) and `mis_dev` on 20 Dec 2026; old screens checked on the preview; **not on live** |
+| 0002 | `0002_labour_masters.sql` | work head names, work heads, sub-heads, labour categories (nine starting rows per company), vendors. Settings need no rows: defaults are in code and only changed values are stored | written 20 Dec 2026; tested on SQLite; not yet run on Postgres |
 | 0003 | `0003_labour_work_orders.sql` | work orders, revisions, items, engineers | not written |
 | 0004 | `0004_labour_attendance.sql` | attendance days, entries, lines, revisions, absences | not written |
 
@@ -476,6 +483,8 @@ In `v2/server/tests/labour/`, same style as the existing tests.
 | `test_scope.py` | each role on its own and on another project (11 tests, passing) |
 | `test_money_filter.py` | no money key in any Site Engineer response (5 tests, passing) |
 | `test_team.py` | team, head-office roles, limits, project fields, visibility, audit, junk input, module switched off (19 tests, passing) |
+| `test_masters.py` | work heads, sub-heads, Excel and CSV upload (all or nothing), categories, settings, closed project read-only, junk input (21 tests, passing) |
+| `test_vendors.py` | who adds and edits what, pick list for Site Engineers, bank details only to Accounts and Managing Partner, PAN/GSTIN/IFSC checks, uniqueness, junk input (16 tests, passing) |
 | `test_web_links_labour.py` | every labour link has a page; no labour address outside the module folder (4 tests, passing) |
 | `test_journeys_labour.py` | end to end through the API on a fresh database |
 | `test_existing_untouched.py` | the existing endpoints answer the same with the module installed and not installed |
@@ -518,6 +527,11 @@ this branch, a draft pull request (never merged without discussion) is the route
 | T8 | 20 Dec 2026 | An uninstalled module answers 404, not 503. | The existing fuzz test fails the build on any 5xx answer |
 | T9 | 20 Dec 2026 | Removing someone from a project sets their row inactive; it is not deleted. Head-office role rows are deleted when switched off; both are in the audit log with old and new values. | History of project assignments is kept; "no deletion" applies to records, not to switches |
 | T10 | 20 Dec 2026 | Admin can set the module up and see every project but cannot draft, submit, enter or edit masters. | PRD: Admin does users, assignments, masters and settings only |
+| T11 | 20 Dec 2026 | The module is on only when every migration the code needs has been run; otherwise all of it is off. | A newer build must never run against an older structure; a partial module would fail with server errors |
+| T12 | 20 Dec 2026 | Sub-head upload accepts .xlsx and .csv; the template is a CSV made in the browser; an upload is all or nothing and lists every bad row. | A CSV template opens in Excel and needs no server file; a half-loaded BOQ is worse than none |
+| T13 | 20 Dec 2026 | Settings are stored only when changed from the default, as `labour.<key>` rows in the shared `settings` table. | No seed rows to migrate; rollback deletes by prefix |
+| T14 | 20 Dec 2026 | A vendor can be made Active only when PAN, TDS rate and Tally ledger name are filled (and GSTIN and GST rate if GST registered). Bank account numbers are never copied into the audit log. | PRD: Incomplete until Accounts fills tax and Tally fields |
+| T15 | 20 Dec 2026 | Work head names, sub-heads, labour categories and vendors are never deleted; they are made inactive, closed or blocked. | PRD: nothing submitted is deleted; later records will point at them |
 | T6 | 20 Dec 2026 | Migration files are written for Postgres and applied to SQLite for tests by `labour/schema.py`, which skips `pg-only` blocks and handles `ADD/DROP COLUMN IF [NOT] EXISTS`. Each file refuses to run in a schema that has no `sites` and `members` tables. | One set of files for live and tests; a script can never create the tables in the wrong schema |
 
 ### Open points

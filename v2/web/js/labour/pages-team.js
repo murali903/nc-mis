@@ -1,11 +1,15 @@
 // Labour projects, the team on each project, head-office roles and work order limits.
 import { h, GET, PUT, run, icon, inr, fdate, modal, field, select, section, pageHead, kv, empty, listTable } from '../lib.js';
 import { L, ROLE_NAMES, canSetup } from './state.js';
+import { workHeadsCard } from './pages-masters.js';
 
 export const teamRoutes = [['/labour', home], ['/labour/projects/:id', project], ['/labour/setup', setup]];
 
-const STATUS_TONE = { active: 'success', on_hold: 'warning', closed: 'neutral' };
+const STATUS_TONE = { active: 'success', on_hold: 'warn', closed: 'neutral' };
 const statusBadge = (p) => h('span', { class: 'badge ' + (STATUS_TONE[p.status] || 'neutral') }, p.status_name);
+// A labelled group of controls that carry their own labels. (field() wraps everything in one <label>,
+// which would make a click anywhere in the group tick its first box.)
+const group = (label, kids, hint) => h('div', { class: 'field' }, h('span', null, label), kids, hint ? h('small', null, hint) : null);
 const chips = (items) => h('div', { class: 'chips' }, items.map((t) => h('span', { class: 'chip' }, t)));
 
 // ---------------------------------------------------------------- home: my projects
@@ -43,6 +47,7 @@ async function project({ id }) {
   const setupOk = canSetup();
   const people = setupOk ? (await GET('/labour/people')) : null;
   const view = h('div');
+  const heads = L.status.can && L.status.can.see_masters ? await workHeadsCard(p) : null;
   const draw = (proj) => {
     const details = section('Project',
       kv([['Code', proj.code], ['Name', proj.name], ['Location', proj.location], ['Client', proj.client || 'Not set'],
@@ -58,7 +63,7 @@ async function project({ id }) {
       }) : empty('Nobody assigned yet', setupOk ? 'Add the project manager, QS and site engineers for this project.' : 'The administrator assigns the team.'),
       setupOk ? h('button', { class: 'btn primary sm', style: 'margin-top:12px', onclick: () => memberDialog(proj, people, draw, null) }, icon('plus', 15), 'Add a person') : null);
     view.replaceChildren(h('a', { class: 'back', href: '#/labour' }, 'All labour projects'),
-      pageHead(proj.code + ' · ' + proj.name, 'Labour details and team'), details, team);
+      pageHead(proj.code + ' · ' + proj.name, 'Labour details, work heads and team'), details, heads, team);
   };
   draw(p);
   return view;
@@ -125,10 +130,10 @@ async function setup() {
     const save = h('button', { class: 'btn primary' }, 'Save');
     const m = modal({ title: 'Labour roles: ' + x.name,
       body: h('div', null,
-        field('Head-office roles', h('div', null, boxes.map((b) => h('div', null, b[2]))), { hint: 'Leave all unticked for someone who only works on projects.' }),
+        group('Head-office roles', boxes.map((b) => h('div', null, b[2])), 'Leave all unticked for someone who only works on projects.'),
         h('div', { class: 'form-grid' },
           field('Work order limit (Rs.)', limit, { hint: 'Empty = cannot approve or issue a work order on their own.' }),
-          field('No ceiling', h('label', { class: 'inline-check' }, unl, ' Can approve a work order of any value')))),
+          group('No ceiling', h('label', { class: 'inline-check' }, unl, ' Can approve a work order of any value')))),
       actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), save] });
     save.onclick = () => run(save, async () => {
       for (const [key, c] of boxes) {

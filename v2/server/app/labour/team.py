@@ -8,9 +8,10 @@ from __future__ import annotations
 from decimal import Decimal
 
 from .. import core, db
-from ..core import Ctx, NotFound, clean, parse_date
+from ..core import Ctx, NotFound
 from ..domain.model import RuleError
 from . import access as acc
+from . import inputs
 from .rules import scope
 
 PROJECT_STATUSES = ("active", "on_hold", "closed")
@@ -52,49 +53,12 @@ def _team(ctx: Ctx, site_id: str) -> list[dict]:
     return sorted(out, key=lambda x: (order[x["role"]], x["name"].lower()))
 
 
-# ------------------------------------------------------------------ input
-MAX_MONEY = Decimal("999999999999.99")          # what NUMERIC(14,2) holds
-
-
-def _text(v, label: str, limit: int = 200) -> str | None:
-    """Optional short text: trimmed, None when empty."""
-    if v is None or v == "":
-        return None
-    if not isinstance(v, str):
-        raise RuleError("%s must be text" % label)
-    v = clean(v)
-    if len(v) > limit:
-        raise RuleError("%s is too long (%d characters at most)" % (label, limit))
-    return v or None
-
-
-def _date(v, label: str) -> str | None:
-    """Optional date as YYYY-MM-DD."""
-    if v is None or v == "":
-        return None
-    if not isinstance(v, str):
-        raise RuleError("%s is not a valid date" % label)
-    return parse_date(v, label).isoformat()
-
-
-def _money(v, label: str) -> Decimal:
-    """A rupee amount, zero or more, that fits the column."""
-    if isinstance(v, bool) or not isinstance(v, (int, float, str, Decimal)):
-        raise RuleError("%s must be a number" % label)
-    d = core.num(v, label)
-    if d < 0:
-        raise RuleError("%s cannot be negative" % label)
-    if d > MAX_MONEY:
-        raise RuleError("%s is too large" % label)
-    return d.quantize(Decimal("0.01"))
-
-
 # ------------------------------------------------------------------ reading
 def status(ctx: Ctx) -> dict:
     """What the screens need at sign-in: is the module here, and what is this person in it."""
     from . import schema
     if not schema.installed(ctx.conn):
-        return {"installed": False}
+        return {"installed": False, "pending_migrations": schema.pending(ctx.conn)}
     a = acc.load(ctx)
     sites = {s["id"]: s for s in db.rows(ctx.conn, "SELECT id, code, name FROM sites WHERE company_id=?", (ctx.company_id,))}
     return {
@@ -102,7 +66,8 @@ def status(ctx: Ctx) -> dict:
         "global_roles": sorted(a.global_roles),
         "projects": [{"site_id": sid, "code": sites[sid]["code"], "name": sites[sid]["name"], "role": role,
                       "role_name": scope.ROLE_NAMES[role]} for sid, role in a.project_roles.items() if sid in sites],
-        "can": {"setup": a.can(scope.SETUP), "see_projects": a.can(scope.PROJECT_VIEW)},
+        "can": {"setup": a.can(scope.SETUP), "see_projects": a.can(scope.PROJECT_VIEW), "see_vendors": a.can(scope.VENDOR_VIEW),
+                "see_masters": a.can(scope.MASTERS_VIEW)},
     }
 
 
@@ -170,9 +135,9 @@ def update_project(ctx: Ctx, site_id: str, data: dict) -> dict:
     """Sets the labour fields of a project. Nothing else on the site is touched."""
     _setup(ctx)
     site = _site(ctx, site_id)
-    new = {"client": _text(data.get("client"), "Client"),
-           "start_date": _date(data.get("start_date"), "Start date"),
-           "tally_cost_centre": _text(data.get("tally_cost_centre"), "Tally cost centre"),
+    new = {"client": inputs.text(data.get("client"), "Client"),
+           "start_date": inputs.date(data.get("start_date"), "Start date"),
+           "tally_cost_centre": inputs.text(data.get("tally_cost_centre"), "Tally cost centre"),
            "project_status": data.get("status") or project_status(site)}
     if not isinstance(new["project_status"], str) or new["project_status"] not in PROJECT_STATUSES:
         raise RuleError("Choose a status: Active, On hold or Closed")
@@ -235,11 +200,11 @@ def set_limit(ctx: Ctx, data: dict) -> dict:
     raw = data.get("wo_limit")
     limit = None
     if not unlimited and raw not in (None, ""):
-        limit = _money(raw, "Work order limit")
+        limit = inputs.money(raw, "Work order limit")
     cur = db.row(ctx.conn, "SELECT * FROM lb_member_limits WHERE member_id=?", (m.id,))
     old = {"wo_limit": float(cur["wo_limit"]) if cur and cur["wo_limit"] is not None else None, "wo_unlimited": bool(cur["wo_unlimited"]) if cur else False}
     new = {"wo_limit": float(limit) if limit is not None else None, "wo_unlimited": unlimited}
-    stored = str(limit) if limit is not None else None
+    stored = inputs.db_num(limit)
     if cur:
         ctx.conn.execute("UPDATE lb_member_limits SET wo_limit=?, wo_unlimited=?, updated_by=?, updated_at=? WHERE member_id=?",
                          (stored, 1 if unlimited else 0, ctx.id, core.now(), m.id))

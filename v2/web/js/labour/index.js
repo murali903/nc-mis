@@ -4,6 +4,8 @@
 //   labourRoutes   the module's pages
 import { GET } from '../lib.js';
 import { teamRoutes } from './pages-team.js';
+import { masterRoutes } from './pages-masters.js';
+import { vendorRoutes } from './pages-vendors.js';
 import { L } from './state.js';
 
 export async function loadLabour() {
@@ -11,13 +13,15 @@ export async function loadLabour() {
   return L.status;
 }
 
-export const labourRoutes = [...teamRoutes];
+export const labourRoutes = [...teamRoutes, ...masterRoutes, ...vendorRoutes];
 
 export function labourNav() {
   const s = L.status;
   if (!s.installed || !s.member) return [];
   return [['Labour', [
     ['#/labour', 'Labour projects', 'building', true],
+    ['#/labour/vendors', 'Labour vendors', 'store', !!(s.can && s.can.see_vendors)],
+    ['#/labour/settings', 'Labour settings', 'sliders', !!(s.can && s.can.see_masters)],
     ['#/labour/setup', 'Labour roles and limits', 'shield', !!(s.can && s.can.setup)],
   ]]];
 }

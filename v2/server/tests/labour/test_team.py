@@ -180,7 +180,14 @@ class Team(LabourCase):
     # -- not installed
     def test_module_is_switched_off_until_its_tables_exist(self):
         schema.rollback(self.conn)
-        self.assertEqual(team.status(self.as_("admin")), {"installed": False})
+        self.assertEqual(team.status(self.as_("admin")), {"installed": False, "pending_migrations": schema.expected_versions()})
+        with self.assertRaises(access.NotInstalled):
+            team.list_projects(self.as_("admin"))
+
+    def test_module_stays_off_while_a_migration_is_missing(self):
+        self.conn.execute("DELETE FROM lb_schema_migrations WHERE version=2")       # as if only 0001 had been run
+        schema.forget()
+        self.assertEqual(team.status(self.as_("admin")), {"installed": False, "pending_migrations": [2]})
         with self.assertRaises(access.NotInstalled):
             team.list_projects(self.as_("admin"))
 

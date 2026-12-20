@@ -9,9 +9,10 @@ This file only:
     `rollback`), so development and the automated tests use the real structure.
 
 The files are written for Postgres. SQLite needs three small adjustments, made in `_for_sqlite`:
-blocks marked `-- pg-only:begin` / `-- pg-only:end` are skipped, and `IF [NOT] EXISTS` is
-removed from `ALTER TABLE ... ADD/DROP COLUMN`, which SQLite does not accept (the column is
-checked for here instead).
+blocks marked `-- pg-only:begin` / `-- pg-only:end` are skipped (and `-- sqlite-only` blocks are
+skipped on Postgres), `IF [NOT] EXISTS` is removed from `ALTER TABLE ... ADD/DROP COLUMN`, which
+SQLite does not accept (the column is checked for here instead), and a `DELETE FROM lb_...` is
+skipped when that table is already gone.
 """
 from __future__ import annotations
 
@@ -22,6 +23,8 @@ from .. import db
 
 MIGRATIONS_DIR = Path(__file__).resolve().parents[3] / "db" / "migrations" / "labour"
 _PG_ONLY = re.compile(r"^-- pg-only:begin\s*$(.*?)^-- pg-only:end\s*$", re.S | re.M)
+_SQLITE_ONLY = re.compile(r"^-- sqlite-only:begin\s*$(.*?)^-- sqlite-only:end\s*$", re.S | re.M)
+_DELETE_FROM = re.compile(r"DELETE FROM (lb_\w+)", re.I)
 _ADD_COLUMN = re.compile(r"ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (\w+)", re.I)
 _DROP_COLUMN = re.compile(r"ALTER TABLE (\w+) DROP COLUMN IF EXISTS (\w+)", re.I)
 
@@ -44,20 +47,37 @@ def _where() -> str:
 
 
 def installed(conn) -> bool:
-    """True when the labour tables exist on this database. Until then the module stays switched off.
+    """True when every labour migration in this build has been run on this database.
 
-    Asks the catalogue instead of trying the table: on Postgres a failed statement would spoil the
-    caller's open transaction."""
+    Until then the whole module stays switched off, so code that expects a newer structure never
+    runs against an older one. Asks the catalogue instead of trying the table: on Postgres a failed
+    statement would spoil the caller's open transaction."""
     key = _where()
     if key in _SEEN:
         return True
-    if db.USE_PG:
-        found = conn.execute("SELECT to_regclass('lb_schema_migrations') IS NOT NULL").fetchone()[0]
-    else:
-        found = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lb_schema_migrations'").fetchone() is not None
+    found = not pending(conn)
     if found:
         _SEEN.add(key)
-    return bool(found)
+    return found
+
+
+def _has_record_table(conn) -> bool:
+    if db.USE_PG:
+        return bool(conn.execute("SELECT to_regclass('lb_schema_migrations') IS NOT NULL").fetchone()[0])
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lb_schema_migrations'").fetchone() is not None
+
+
+def expected_versions() -> list[int]:
+    """The migration numbers this build of the code needs."""
+    return [int(f.name[:4]) for f in migration_files()]
+
+
+def pending(conn) -> list[int]:
+    """Migration numbers this build needs that have not been run on this database."""
+    have = set()
+    if _has_record_table(conn):
+        have = {r["version"] for r in db.rows(conn, "SELECT version FROM lb_schema_migrations")}
+    return [v for v in expected_versions() if v not in have]
 
 
 def forget() -> None:
@@ -66,7 +86,7 @@ def forget() -> None:
 
 
 def applied_versions(conn) -> list[int]:
-    if not installed(conn):
+    if not _has_record_table(conn):
         return []
     return [r["version"] for r in db.rows(conn, "SELECT version FROM lb_schema_migrations ORDER BY version")]
 
@@ -104,11 +124,15 @@ def _for_sqlite(conn, statement: str) -> str | None:
         if m.group(2) not in _columns(conn, m.group(1)):
             return None
         return statement.replace(" IF EXISTS", "", 1)
+    m = _DELETE_FROM.match(statement)
+    if m and not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (m.group(1),)).fetchone():
+        return None
     return statement
 
 
 def _run(conn, sql: str) -> None:
     if db.USE_PG:
+        sql = _SQLITE_ONLY.sub("", sql)
         # Each pg-only block is one statement (a DO block holds semicolons of its own).
         parts: list[str] = []
         pos = 0
@@ -121,7 +145,7 @@ def _run(conn, sql: str) -> None:
         for statement in parts:
             conn.execute(statement)
         return
-    for statement in _split(_PG_ONLY.sub("", sql)):
+    for statement in _split(_SQLITE_ONLY.sub(lambda m: m.group(1), _PG_ONLY.sub("", sql))):
         statement = _for_sqlite(conn, statement)
         if statement:
             conn.execute(statement)

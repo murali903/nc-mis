@@ -7,7 +7,8 @@ from pathlib import Path
 from app import db
 from app.labour import schema
 
-LABOUR_TABLES = {"lb_schema_migrations", "lb_project_members", "lb_global_roles", "lb_member_limits"}
+LABOUR_TABLES = {"lb_schema_migrations", "lb_project_members", "lb_global_roles", "lb_member_limits",
+                 "lb_work_head_names", "lb_work_heads", "lb_sub_heads", "lb_labour_categories", "lb_vendors"}
 SITE_COLUMNS = {"client", "start_date", "tally_cost_centre", "project_status"}
 
 
@@ -90,6 +91,21 @@ class Migrations(unittest.TestCase):
         schema.rollback(self.conn)                               # rolling back twice is harmless
         schema.apply(self.conn)                                  # and it can be applied again
         self.assertTrue(schema.installed(self.conn))
+
+    def test_starting_labour_categories_are_loaded_once(self):
+        schema.apply(self.conn)
+        names = [r["name"] for r in db.rows(self.conn, "SELECT name FROM lb_labour_categories WHERE company_id='c1' ORDER BY sort_order")]
+        self.assertEqual(names, ["Carpenter", "Bar bender", "Mason", "Tile mason", "Painter", "Plumber", "Electrician", "Male helper", "Female helper"])
+        self.conn.execute("UPDATE lb_labour_categories SET name='Shuttering carpenter' WHERE name='Carpenter'")
+        schema.apply(self.conn)                                  # a renamed one is not added back as a duplicate id
+        self.assertEqual(db.row(self.conn, "SELECT COUNT(*) n FROM lb_labour_categories WHERE company_id='c1'")["n"], 9)
+
+    def test_rollback_removes_the_modules_settings_and_leaves_the_rest(self):
+        schema.apply(self.conn)
+        self.conn.execute("INSERT INTO settings(company_id, key, value) VALUES ('c1', 'labour.backdate_days', '3')")
+        self.conn.execute("INSERT INTO settings(company_id, key, value) VALUES ('c1', 'default_gst', '18')")
+        schema.rollback(self.conn)
+        self.assertEqual([r["key"] for r in db.rows(self.conn, "SELECT key FROM settings")], ["default_gst"])
 
     def test_every_migration_has_a_rollback(self):
         forward = [f.name[:-4] for f in schema.migration_files()]

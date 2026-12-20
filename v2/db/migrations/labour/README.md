@@ -36,4 +36,7 @@ Every script stops with "Wrong schema" if the chosen schema has no `sites` and
 | # | File | Adds |
 |---|---|---|
 | 0001 | `0001_labour_foundation.sql` | migration record table; four nullable columns on `sites`; labour team, head-office roles and work order limits tables |
+| 0002 | `0002_labour_masters.sql` | work head names, work heads, sub-heads, labour categories (nine starting rows), labour vendors |
 
+The application switches the labour module off until every script it needs has been run, so run a
+new script on a database before (or straight after) deploying the code that needs it.
