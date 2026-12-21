@@ -6,8 +6,8 @@ itself are in dlr.py; the rules are in rules/dlr_state.py and rules/mandays.py.
 
 Who enters what:
   * A Site Engineer enters only for work orders assigned to him, as himself.
-  * A PM or QS may fill an entry on behalf of an assigned engineer (both names are kept), or enter
-    for a work order as themselves.
+  * A PM or QS fills an entry only on behalf of an assigned engineer (both names are kept), never
+    under their own name: an entry always belongs to a Site Engineer (decision T33).
   * A vendor on site before its work order is approved is recorded as a provisional entry, against
     an existing vendor and a work head. Nobody creates a vendor from here.
 """
@@ -72,8 +72,10 @@ def has_entries(ctx: Ctx, day_id: str) -> bool:
 
 
 # ------------------------------------------------------------------ work orders and people
-def active_work_orders(ctx: Ctx, site_id: str) -> list[dict]:
-    """Active work orders of a project (expired ones included: attendance continues on them), with what entry needs to know."""
+def active_work_orders(ctx: Ctx, site_id: str, on: dt.date | None = None) -> list[dict]:
+    """Active work orders of a project (expired ones included: attendance continues on them), with what entry needs to know.
+
+    With `on`, only those that had started by that date: an older day is not held up by a newer work order."""
     rows = db.rows(ctx.conn, """SELECT w.id, w.number, w.vendor_id, w.work_head_id, w.current_revision_id, v.name vendor, n.name work_head, r.expected_strength
                                 FROM lb_work_orders w JOIN lb_vendors v ON v.id=w.vendor_id JOIN lb_work_heads h ON h.id=w.work_head_id
                                 JOIN lb_work_head_names n ON n.id=h.name_id JOIN lb_wo_revisions r ON r.id=w.current_revision_id
@@ -86,7 +88,19 @@ def active_work_orders(ctx: Ctx, site_id: str) -> list[dict]:
                           if r["member_id"] in ctx.members and ctx.members[r["member_id"]].active]
         w["needs_activity_note"] = len(w["engineers"]) > 1
         del w["current_revision_id"]
+    if on is not None:
+        started = {r["id"] for r in db.rows(ctx.conn, "SELECT id FROM lb_work_orders WHERE site_id=? AND (start_date IS NULL OR start_date<=?)", (site_id, on.isoformat()))}
+        rows = [w for w in rows if w["id"] in started]
     return rows
+
+
+def allowed_categories(ctx: Ctx, wo_id) -> tuple[set, set]:
+    """(categories that may be recorded on daily wages, categories that may have overtime) on a work order as it stands now."""
+    if not wo_id:
+        return set(), set()
+    items = db.rows(ctx.conn, """SELECT i.basis, i.labour_category_id FROM lb_wo_items i JOIN lb_work_orders w ON w.current_revision_id=i.revision_id
+                                 WHERE w.id=? AND i.basis<>'prw'""", (wo_id,))
+    return {i["labour_category_id"] for i in items if i["basis"] == ws.NMR}, {i["labour_category_id"] for i in items if i["basis"] == ws.NMR_OT}
 
 
 def _name(ctx: Ctx, member_id) -> str | None:
@@ -246,6 +260,8 @@ def save_provisional(ctx: Ctx, data: dict) -> dict:
         engineer = behalf = inputs.ident(data.get("engineer_id"), "a site engineer")
         if acc.for_member(ctx, engineer).project_roles.get(site["id"]) != scope.SITE_ENGINEER:
             raise RuleError("Choose a site engineer of this project")
+    elif a.project_roles.get(site["id"]) != scope.SITE_ENGINEER:
+        raise RuleError("An entry belongs to a site engineer. Open the DLR status board and use Fill on behalf.")
     day = parse_day(data.get("day"))
     vendor = db.row(ctx.conn, "SELECT id, name, status FROM lb_vendors WHERE id=? AND company_id=?", (inputs.ident(data.get("vendor_id"), "a vendor"), ctx.company_id))
     if not vendor or vendor["status"] == "blocked":
@@ -403,8 +419,21 @@ def board(ctx: Ctx, site_id, day) -> dict:
     site = _site(ctx, site_id)
     acc.need(a, scope.DLR_VIEW, site["id"], "see the daily labour status")
     day = parse_day(day)
+    rows, orders, entries = engineer_rows(ctx, site["id"], day)
+    out = {"project": {"id": site["id"], "code": site["code"], "name": site["name"]}, "engineers": rows,
+           "unassigned": [{"wo_id": w["id"], "number": w["number"], "vendor": w["vendor"], "work_head": w["work_head"]} for w in orders if not w["engineers"]],
+           "provisional": len([e for e in entries if not e["wo_id"]]),
+           "can_act": a.can(scope.ENTRY_ON_BEHALF, site["id"]), "today": core.today().isoformat()}
+    out.update(day_summary(ctx, site["id"], day))
+    return out
+
+
+def engineer_rows(ctx, site_id: str, day: dt.date) -> tuple[list[dict], list[dict], list[dict]]:
+    """(one row per Site Engineer of the project, the work orders of that date, the day's entries). No access check:
+    the board, the DLR and the reminders all read it. `ctx` needs only conn, company_id and members."""
+    site = {"id": site_id}
     row = day_row(ctx, site["id"], day)
-    orders = active_work_orders(ctx, site["id"])
+    orders = active_work_orders(ctx, site["id"], day)
     entries = db.rows(ctx.conn, "SELECT * FROM lb_attendance_entries WHERE day_id=?", (row["id"],)) if row else []
     done = {(e["wo_id"], e["engineer_id"]): e for e in entries if e["wo_id"]}
     absent = {r["member_id"] for r in db.rows(ctx.conn, "SELECT member_id FROM lb_engineer_absences WHERE site_id=? AND day=?", (site["id"], day.isoformat()))}
@@ -418,12 +447,7 @@ def board(ctx: Ctx, site_id, day) -> dict:
         rows.append({"member_id": m, "name": ctx.members[m].name, "assigned": len(mine), "filled": len(filled), "done": bool(mine) and len(filled) == len(mine),
                      "pending": [{"wo_id": w["id"], "number": w["number"], "vendor": w["vendor"]} for w in mine if (w["id"], m) not in done],
                      "last_saved": max(saved) if saved else None, "absent": m in absent, "confirmer_name": _name(ctx, _confirmer_or_none(ctx, m))})
-    out = {"project": {"id": site["id"], "code": site["code"], "name": site["name"]}, "engineers": rows,
-           "unassigned": [{"wo_id": w["id"], "number": w["number"], "vendor": w["vendor"], "work_head": w["work_head"]} for w in orders if not w["engineers"]],
-           "provisional": len([e for e in entries if not e["wo_id"]]),
-           "can_act": a.can(scope.ENTRY_ON_BEHALF, site["id"]), "today": core.today().isoformat()}
-    out.update(day_summary(ctx, site["id"], day))
-    return out
+    return rows, orders, entries
 
 
 def _confirmer_or_none(ctx: Ctx, member_id: str):

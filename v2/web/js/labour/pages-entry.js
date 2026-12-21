@@ -1,6 +1,7 @@
 // Daily labour entry (made for a phone) and the status board the PM and QS track it on.
 import { h, mount, GET, POST, PUT, DEL, run, toast, icon, fdate, fdatetime, modal, field, select, section, pageHead, empty, listTable, confirmBox } from '../lib.js';
 import { L } from './state.js';
+import { revisionDialog } from './pages-dlr.js';
 
 export const entryRoutes = [['/labour/entry', entryHome], ['/labour/entry/:site/:day', entry], ['/labour/board', boardHome], ['/labour/board/:site/:day', board]];
 
@@ -44,7 +45,10 @@ async function entry({ site, day, query }) {
       m.on_behalf ? h('div', { class: 'callout info', style: 'margin:12px 0 0' }, icon('info'), h('div', null, h('b', null, 'Filling on behalf of ' + m.engineer.name + '. '), 'Both names are kept on each entry.')) : null);
     const notes = [
       m.status === 'no_work' ? h('div', { class: 'callout info' }, icon('info'), h('div', null, h('b', null, 'No-work day: ' + (m.no_work_reason_name || '') + '. '), m.no_work_note || '', ' Nothing is entered for this date.')) : null,
-      m.status === 'approved' ? h('div', { class: 'callout info' }, icon('info'), h('div', null, h('b', null, 'This day is approved and locked. '), 'A change now needs a revision.')) : null];
+      m.status === 'approved' ? h('div', { class: 'callout info' }, icon('info'), h('div', null, h('b', null, 'This day is approved and locked. '), m.shown_status === 'revision_pending' ? 'A revision is waiting for approval.' : (m.revision_no >= 2 ? 'It has been revised twice and is closed for good.' : 'A change now needs a revision: use Revise on the vendor.'))) : null];
+    const ownScreenOfManager = m.can_fill_on_behalf && !m.on_behalf;      // a PM or QS enters only on behalf of an engineer
+    const canRevise = m.status === 'approved' && m.shown_status !== 'revision_pending' && m.revision_no < 2;
+    m.can_revise = canRevise;
     const cards = m.work_orders.map((w) => orderCard(m, w, locked, () => refresh()));
     const prov = m.provisional.map((p) => h('div', { class: 'card', style: 'padding:14px 16px;margin-bottom:12px' },
       h('div', { style: 'display:flex;justify-content:space-between;gap:10px;align-items:flex-start' },
@@ -56,8 +60,8 @@ async function entry({ site, day, query }) {
     mount(view, pageHead('Daily labour entry', m.on_behalf ? 'On behalf of ' + m.engineer.name : 'Your vendors for the day'), head, notes,
       cards.length ? cards : (locked ? null : (m.can_fill_on_behalf && !m.on_behalf ? empty('No vendors assigned to you', 'To enter for a site engineer, open the DLR status board and use Fill on behalf.') : empty('No vendors assigned to you', 'The project manager assigns site engineers to each work order. Until then there is nothing to fill here.'))),
       prov.length ? h('h3', { style: 'margin:18px 0 10px' }, 'Provisional (no work order)') : null, prov,
-      locked ? null : h('button', { class: 'btn', style: 'margin-top:6px', onclick: () => provisionalDialog(m, () => refresh()) }, icon('plus', 15), 'Add provisional vendor'),
-      locked ? null : h('p', { class: 'muted small', style: 'margin-top:8px' }, 'For a vendor working on site whose work order is not approved yet. The vendor must already be in the list.'));
+      locked || ownScreenOfManager ? null : h('button', { class: 'btn', style: 'margin-top:6px', onclick: () => provisionalDialog(m, () => refresh()) }, icon('plus', 15), 'Add provisional vendor'),
+      locked || ownScreenOfManager ? null : h('p', { class: 'muted small', style: 'margin-top:8px' }, 'For a vendor working on site whose work order is not approved yet. The vendor must already be in the list.'));
   };
   const refresh = async () => draw(await GET(path));
   await refresh();
@@ -106,6 +110,7 @@ async function entry({ site, day, query }) {
       h('div', { class: 'form-grid', style: 'margin-top:10px' },
         field('Work location / activity', note, { required: w.needs_activity_note, hint: w.needs_activity_note ? 'Needed: more than one engineer enters for this vendor.' : null }),
         anyNmr ? field('What the daily-wage workers were used for', purpose, { hint: 'Needed when any daily-wage worker or overtime is entered.' }) : null),
+      e && m.can_revise ? h('button', { class: 'btn', style: 'margin-top:4px', onclick: () => revisionDialog({ entry: e, title: w.vendor, categories: m.categories, nmr: w.nmr_categories, ot: w.ot_categories, done }) }, 'Revise') : null,
       frozen ? null : h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:4px' }, save,
         w.previous ? h('button', { class: 'btn', type: 'button', onclick: () => { fill(w.previous.lines); toast('Filled from ' + fdate(w.previous.day) + '. Check and save.'); } }, 'Copy ' + fdate(w.previous.day)) : null,
         h('button', { class: 'btn', type: 'button', onclick: () => send({ no_labour: true }, 'Marked: no labour today') }, 'No labour today')));
@@ -156,10 +161,10 @@ async function board({ site, day }) {
       { key: 'confirmer_name', label: 'Confirmed by', render: (r) => r.confirmer_name || h('span', { class: 'badge danger' }, 'Nobody above') },
       b.can_act ? { key: 'actions', label: '', sortable: false, render: (r) => r.pending.length ? h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
         h('button', { class: 'btn sm', onclick: (e) => { e.stopPropagation(); act('/remind', { member_id: r.member_id }, 'Reminder sent to ' + r.name); } }, 'Remind'),
-        h('button', { class: 'btn sm', onclick: (e) => { e.stopPropagation(); act('/mark-absent', { member_id: r.member_id, absent: !r.absent }, r.absent ? 'Marked present' : 'Marked absent; the QS is told'); } }, r.absent ? 'Mark present' : 'Mark absent'),
+        h('button', { class: 'btn sm', onclick: (e) => { e.stopPropagation(); act('/mark-absent', { member_id: r.member_id, absent: !r.absent }, r.absent ? 'Marked present' : 'Marked absent'); } }, r.absent ? 'Mark present' : 'Mark absent'),
         h('a', { class: 'btn sm', href: '#/labour/entry/' + site + '/' + b.day + '?engineer=' + encodeURIComponent(r.member_id), onclick: (e) => e.stopPropagation() }, 'Fill on behalf')) : '' } : null,
     ].filter(Boolean);
-    mount(view, pageHead('DLR status board', b.project.code + ' · ' + b.project.name, noWork, h('a', { class: 'btn', href: '#/labour/entry/' + site + '/' + b.day }, 'Open the entry screen')),
+    mount(view, pageHead('DLR status board', b.project.code + ' · ' + b.project.name, noWork, h('a', { class: 'btn primary', href: '#/labour/dlr/' + site + '/' + b.day }, 'Open the DLR')),
       h('div', { class: 'card', style: 'padding:14px 16px;margin-bottom:14px;display:flex;gap:12px;align-items:center;flex-wrap:wrap' }, date, dayBadge(b),
         b.status === 'no_work' && b.no_work_note ? h('span', { class: 'muted' }, b.no_work_note) : null),
       b.unassigned.length ? h('div', { class: 'callout bad' }, icon('alert'), h('div', null, h('b', null, 'Unassigned: '), b.unassigned.map((u) => u.vendor + ' (' + u.number + ')').join(', '),

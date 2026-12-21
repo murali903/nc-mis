@@ -1,4 +1,4 @@
-"""Printed documents of the labour module. Phase 1: the work order.
+"""Printed documents of the labour module. Phase 1: the work order and the Daily Labour Report.
 
 The letterhead, boxes, tables and page footer are the application's own (app/pdfdocs.py), so a work
 order looks like every other document the company issues. That file's helpers are private to it;
@@ -13,7 +13,8 @@ from .. import core, db, pdfdocs
 from ..core import Ctx, Forbidden
 from ..pdfdocs import P, W, fdate, inr, num, rupees_in_words
 from . import access as acc
-from . import work_orders
+from . import attendance, dlr, work_orders
+from .rules import scope
 from .rules import wo_state as ws
 
 
@@ -64,3 +65,70 @@ def work_order_pdf(ctx: Ctx, wo_id: str) -> tuple[bytes, str]:
               pdfdocs._pair(pdfdocs._box("For %s" % co["name"], [("Approved by", d["decided_by_name"] or ""), ("Signature", " \n ")], W / 2 - 2 * mm),
                             pdfdocs._box("Accepted by the vendor", [("Name", " "), ("Signature and date", " \n ")], W / 2 - 2 * mm))]
     return pdfdocs._build("Work order " + number, story, pdfdocs._stamp()), "Work-order-" + number.replace("/", "-")
+
+
+def _n(x) -> str:
+    """A man-day figure without a trailing .0, and nothing at all for zero."""
+    return "" if not x else ("%g" % x)
+
+
+def _cell(c) -> str:
+    """Own workers, then those on daily wages: "8", "8 + 3 DW" or "3 DW"."""
+    if not c:
+        return ""
+    return " + ".join(x for x in (_n(c["prw"]), _n(c["nmr"]) + " DW" if c["nmr"] else "") if x)
+
+
+def dlr_pdf(ctx: Ctx, site_id, day) -> tuple[bytes, str]:
+    """The Daily Labour Report of one project and date. Headcounts only: it carries no money."""
+    a = acc.load(ctx)
+    site = attendance._site(ctx, site_id)
+    acc.need(a, scope.DLR_VIEW, site["id"], "print the daily labour report")
+    d = attendance.parse_day(day)
+    r = dlr.report(ctx, site, d)
+    co = pdfdocs._company(ctx)
+    story = [pdfdocs._po_header(co, pdfdocs._site_office(ctx.conn, site["id"])), P("DAILY LABOUR REPORT", "title")]
+    status = r["status_name"] + (": " + r["no_work_reason_name"] if r["shown_status"] == "no_work" and r["no_work_reason_name"] else "")
+    story += [pdfdocs._pair(pdfdocs._box("Report", [("Project", "%s (%s)" % (site["name"], site["code"])), ("Date", fdate(d.isoformat())), ("Status", status)], W / 2 - 2 * mm),
+                            pdfdocs._box("Signed off", [("Entered by", ", ".join(r["entered_by"])), ("Confirmed by", ", ".join(r["confirmed_by"])),
+                                                        ("Approved on", pdfdocs.fdatetime(r["approved_at"]) if r["approved_at"] else "Not approved yet")], W / 2 - 2 * mm)), Spacer(1, 3 * mm)]
+    if r["shown_status"] == "no_work":
+        story.append(P("No work on this date. %s" % (r["no_work_note"] or ""), "body"))
+    cats = r["categories"]
+    cell = _cell
+    cw = min(18 * mm, (W - 62 * mm - 16 * mm) / max(1, len(cats)))
+    widths = [W - cw * len(cats) - 16 * mm] + [cw] * len(cats) + [16 * mm]
+    head = [("Vendor and work head", False)] + [(c["name"], True) for c in cats] + [("Man-days", True)]
+
+    def block(title, groups):
+        if not groups:
+            return []
+        rows = [["%s\n%s%s" % (g["vendor"], g["work_head"], " · " + g["number"] if g["number"] else "")] + [cell(g["cells"].get(c["id"])) for c in cats] + [_n(g["man_days"]) or "0"] for g in groups]
+        return [P(title, "label"), pdfdocs._table(head, rows, widths), Spacer(1, 3 * mm)]
+
+    story += block("LABOUR ON SITE (DW = on daily wages)", r["rows"]) + block("PROVISIONAL (NO WORK ORDER YET)", r["provisional_rows"])
+    if r["rows"] or r["provisional_rows"]:
+        t = r["totals"]
+        story += [pdfdocs._table(head, [["Project total"] + [cell(t["cells"].get(c["id"])) for c in cats] + [_n(t["man_days"]) or "0"]], widths), Spacer(1, 1 * mm),
+                  P("Own workers: %s man-days. Daily wage: %s man-days. Overtime: %s hours. People on site: %d." % (_n(t["man_days_prw"]) or "0", _n(t["man_days_nmr"]) or "0", _n(t["ot_hours"]) or "0", t["headcount"]), "body"),
+                  Spacer(1, 3 * mm), P("DEPLOYMENT CHECK", "label"),
+                  pdfdocs._table([("Vendor", False), ("Expected strength", True), ("On site", True), ("Shortfall", True)],
+                                 [[g["vendor"], "" if g["expected_strength"] is None else str(g["expected_strength"]), str(g["headcount"]), str(g["shortfall"]) if g["shortfall"] else ""] for g in r["rows"]],
+                                 [W - 3 * 30 * mm, 30 * mm, 30 * mm, 30 * mm]), Spacer(1, 3 * mm), P("WHO ENTERED WHAT", "label")]
+        rows = []
+        for g in r["rows"] + r["provisional_rows"]:
+            for e in g["entries"]:
+                who = e["engineer_name"] or ""
+                if e["on_behalf_of_name"]:
+                    who += " (entered by %s)" % e["entered_by_name"]
+                what = "No labour today" if e["no_labour"] else ", ".join("%s %s" % (ln["name"], cell(dlr._cells([ln])[ln["labour_category_id"]])) for ln in e["lines"])
+                notes = " ".join(x for x in (e["activity_note"], ("Daily wage for: " + e["nmr_purpose"]) if e["nmr_purpose"] else None) if x)
+                rows.append([g["vendor"], who, what, notes])
+        story.append(pdfdocs._table([("Vendor", False), ("Site engineer", False), ("Count", False), ("Location / activity", False)], rows, [38 * mm, 38 * mm, 50 * mm, W - 126 * mm]))
+    done = [v for v in r["revisions"] if v["status"] == "approved"]
+    if done:
+        story += [Spacer(1, 3 * mm), P("REVISIONS", "label"),
+                  pdfdocs._table([("Revision", False), ("Vendor", False), ("Reason", False), ("Entered by", False), ("Approved by", False)],
+                                 [["R%d" % v["revision_no"], v["vendor"], v["reason"], v["entered_by_name"] or "", "%s, %s" % (v["decided_by_name"] or "", pdfdocs.fdatetime(v["decided_at"]))] for v in done],
+                                 [18 * mm, 36 * mm, W - 18 * mm - 36 * mm - 36 * mm - 50 * mm, 36 * mm, 50 * mm])]
+    return pdfdocs._build("Daily labour report %s %s" % (site["code"], d.isoformat()), story, pdfdocs._stamp()), "DLR-%s-%s" % (site["code"], d.isoformat())

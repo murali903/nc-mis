@@ -1,6 +1,6 @@
 # Labour Bills and DLR module: technical design
 
-Status: Phase 1 in build (step 5 of 7 done: roles and team; masters and vendors; work orders; daily labour entry). Branch `labour-module`. Nothing here is merged to `main`.
+Status: Phase 1 built, all 7 steps (roles and team; masters and vendors; work orders; daily labour entry; the DLR with confirmation, revisions, register, PDF and Excel; timed notices). Steps 6 and 7 are tested by the automated tests and not yet on the preview. The scheduler itself is not switched on (see section 8). Branch `labour-module`. Nothing here is merged to `main`.
 Source requirements: "Labour Bills and DLR Module: Product Requirements", 14 Dec 2026
 (called "the PRD" below), as amended by the decisions in section 10.
 
@@ -54,9 +54,13 @@ v2/server/app/labour/            everything server-side for this module
   work_orders.py   work order use-cases: draft, submit, approve, return, cancel,
                    engineer assignment
   attendance.py    daily entry use-cases
-  dlr.py           confirmation, locking, revisions, the DLR read model
-  reminders.py     9:30 and 10:00 jobs; missing-DLR and provisional flags
-  mailer.py        email hook, switched off until configured
+  dlr.py           confirmation, locking, revisions (R1, R2), the DLR read model,
+                   what waits on a person
+  register.py      DLR register: month calendar, all projects for a date,
+                   missing DLRs, monthly attendance register as Excel
+  reminders.py     the 9:30, 10:00 and daily notices; run only when a scheduler
+                   calls /cron/{job}
+  mailer.py        the one place notices leave by email; switched off
   pdf.py           work order and DLR PDFs
   rules/           pure functions, no database, no web: tested on their own
     mandays.py     man-day arithmetic
@@ -418,8 +422,9 @@ existing `{detail: "..."}` shape. This list is updated as endpoints are built.
 | Work orders | **built:** `GET /work-orders` (also lists the projects the caller may draft on), `GET /work-orders/options/{site}` (what the form needs), `GET /work-orders/{id}`, `POST /work-orders`, `PUT /work-orders/{id}` (draft only), `DELETE /work-orders/{id}` (own never-submitted draft), `POST /work-orders/{id}/{submit, approve, return, take-over, cancel}` (`{remarks}`), `PUT /work-orders/{id}/engineers` (`{member_ids}`), `GET /work-orders/{id}/pdf` (refused for a caller who may not see money) |
 | Daily entry | **built:** `GET /projects/{site}/days/{date}/my` (my vendors, what is saved, and the previous day's lines to copy; `?engineer_id=` for a PM or QS filling on behalf), `PUT /entries` (save or change one entry with its lines), `POST /entries/provisional`, `DELETE /entries/{id}` (an unconfirmed provisional entry only), `POST /projects/{site}/days/{date}/no-work` (`{reason, note}`; empty reason removes the mark), `POST /work-orders/{id}/attach-provisional`. Copy-yesterday is done on the screen from the `previous` lines; there is no separate endpoint |
 | Status board | **built:** `GET /projects/{site}/days/{date}/board`, `POST .../remind` (`{member_id}`), `POST .../mark-absent` (`{member_id, absent}`) |
-| DLR | `POST /projects/{site}/days/{date}/confirm`, `POST .../revisions`, `POST /revisions/{id}/{approve, return}`, `GET /projects/{site}/days/{date}/dlr`, `GET .../dlr.pdf`, `GET /projects/{site}/calendar?month=`, `GET /dlr/all-projects?date=`, `GET /projects/{site}/register.xlsx?month=&vendor=` |
-| Jobs | `POST /jobs/reminders?slot=0930` and `?slot=1000`, called by the scheduler with a shared secret |
+| DLR | **built:** `GET /projects/{site}/days/{date}/dlr` (the report, with what the caller may do), `POST .../confirm`, `POST .../unconfirm`, `POST /revisions` (`{entry_id, reason, lines, no_labour, activity_note, nmr_purpose}`), `POST /revisions/{id}/{approve, return}` (`{remarks}`, needed to return), `GET /projects/{site}/days/{date}/dlr/pdf` |
+| DLR register | **built:** `GET /dlr/waiting` (days and revisions waiting on the caller), `GET /dlr/projects?day=` (one line per project), `GET /dlr/missing` (last 14 days), `GET /projects/{site}/dlr/calendar?month=YYYY-MM`, `GET /projects/{site}/dlr/register?month=YYYY-MM` (Excel, one sheet per vendor) |
+| Timed notices | **built:** `GET or POST /cron/{entry, board, daily}`. Answers only to `Authorization: Bearer <secret>` where the secret is the environment variable `MIS_CRON_SECRET` or `CRON_SECRET`; with neither set the address does not exist (404). Not signed-in: it is called by a scheduler, not a person |
 
 ## 7. Database migrations
 
@@ -460,14 +465,26 @@ Procedure, every time (Murali runs it; nothing is run against live by the develo
 Neither exists in the MIS today. The app is a Vercel function and has no
 background process.
 
-- **Reminders (D4).** Two scheduled calls a day to `/api/labour/jobs/reminders`,
-  at 09:30 and 10:00 IST, declared as Vercel cron jobs and protected by a shared
-  secret in an environment variable. They write in-app notifications only. The
-  Vercel plan's cron limits are still to be confirmed; if they are too coarse,
-  the same endpoint can be called by Supabase `pg_cron` with no code change.
-- **Email (D5).** `mailer.py` exposes one function, `send(to, subject, body)`.
-  With no provider configured it does nothing and returns False. A provider is
-  chosen later by environment variables; callers do not change.
+- **Timed notices (D4).** `reminders.py` has three jobs, each reached at
+  `/api/labour/cron/{job}` and each safe to call more than once a day (nobody is
+  told the same thing twice):
+  `entry` (meant for 09:30 IST) tells every Site Engineer which of his vendors are
+  not filled; `board` (10:00 IST) tells the PM and QS how many engineers are done;
+  `daily` (any time after 10:00) tells the PM and the Managing Partner about past
+  dates with no approved DLR, tells confirmers about days still waiting for them,
+  and tells the PM and QS about provisional entries older than 7 days.
+  They write in-app notifications only.
+- **The scheduler is not switched on.** Nothing calls these addresses yet. Two
+  ways to do it, both without code changes; the choice waits on V1:
+  1. Vercel cron: add a `crons` list to the root `vercel.json` (a shared file, so
+     it is left for the merge discussion) and set `CRON_SECRET` in Vercel. Vercel
+     runs crons on the production deployment only, in UTC (09:30 IST = 04:00 UTC),
+     and the Hobby plan allows each job once a day with loose timing.
+  2. Supabase `pg_cron` with `pg_net`, calling the same addresses with
+     `MIS_CRON_SECRET`. Exact times, works on any Vercel plan.
+- **Email (D5).** `mailer.tell()` is what every timed notice goes through; it
+  writes the in-app notification and, when `mailer.ENABLED` is set and `send()` is
+  connected to a mail service, would email the same text. Today it is off.
 
 ## 9. Tests
 
@@ -492,6 +509,7 @@ In `v2/server/tests/labour/`, same style as the existing tests.
 | `test_mandays.py` | man-day arithmetic, PRW and NMR kept apart (5 tests, passing) |
 | `test_dlr_state.py` | what a day looks like, back-date window, when an entry may change, no-work, missing assignments, revision limits (8 tests, passing) |
 | `test_attendance.py` | entering, on behalf, two engineers on one vendor, daily-wage rules, dates, no-work day, provisional vendors and attaching them, the entry screen, the board, remind, mark absent, junk input (25 tests, passing) |
+| `test_dlr.py` | who confirms, two bosses, taking a confirmation back, locking, the report's figures, provisional heading, revisions R1 and R2 then closed, returned revisions, payment-list lock, register calendar, all projects, missing DLR, Excel register, printed DLR, timed notices sent once, junk input (24 tests, passing) |
 | `test_web_links_labour.py` | every labour link has a page; no labour address outside the module folder (4 tests, passing) |
 | `test_journeys_labour.py` | end to end through the API on a fresh database |
 | `test_existing_untouched.py` | the existing endpoints answer the same with the module installed and not installed |
@@ -558,6 +576,18 @@ this branch, a draft pull request (never merged without discussion) is the route
 | T31 | 21 Dec 2026 | The photo on an entry is not built in step 5; the column is there. | The existing document endpoint only lets the uploader open an unattached file; a proper route comes with the DLR in step 6 |
 | T32 | 21 Dec 2026 | A work order with labour recorded against it cannot be cancelled. | PRD: cancel only if no attendance exists (the check was a placeholder until the attendance tables existed) |
 | T33 | 20 Dec 2026 | An entry always belongs to a Site Engineer assigned to the work order. A PM or QS can no longer save one under their own name; they use "Fill on behalf" from the status board. | Found on the preview: a PM's own entry left the engineer showing as pending, and the engineer could then enter the same labour again (double count) |
+| T34 | 20 Dec 2026 | Steps 6 and 7 need no new tables: `lb_attendance_revisions` and the confirmation columns came with 0004. | No SQL to run for these steps |
+| T35 | 20 Dec 2026 | Anyone up the Site Engineer's reporting line may confirm his entries or decide his revision; the nearest one is the person notified and shown. Their own name is recorded. | Same take-over rule as work orders (A1.4); a confirmer needs no labour role |
+| T36 | 20 Dec 2026 | A boss can confirm only when each of his engineers has filled every assigned vendor (count or "No labour today"). The day is approved automatically when the last entry is confirmed and nothing is missing. There is no separate "approve" tap. | PRD 6: one tap; A1.3a |
+| T37 | 20 Dec 2026 | A confirmation can be taken back while the day is still open (only possible with more than one confirmer). Once approved, only a revision changes it. | So a boss can let his engineer correct an entry before the other boss confirms |
+| T38 | 20 Dec 2026 | A revision changes one existing entry. It is entered by that entry's engineer, the PM or the QS, and decided by the engineer's boss. A returned revision does not use up R1 or R2. One pending revision per day. | PRD 6; D10 (the PM's own revision still takes the separate approve step) |
+| T39 | 20 Dec 2026 | A revision cannot add an entry for a vendor that had none on that day. | Kept small; such a day is corrected by revising the "No labour today" entry, which every assigned vendor has |
+| T40 | 20 Dec 2026 | A work order holds up a day's confirmation only from its start date. | A work order approved this week must not reopen last week's days |
+| T41 | 20 Dec 2026 | "Missing DLR" looks back 14 days and counts every calendar day, Sundays included. A day off is closed by marking it a no-work day (Holiday). | The PRD names no weekly day off |
+| T42 | 20 Dec 2026 | The WhatsApp picture is drawn in the browser and handed to the phone's share sheet; on a computer it is downloaded. | No image library on the server; nothing new to install |
+| T43 | 20 Dec 2026 | The timed notices avoid repeats by looking for the same notice to the same person in the last 20 hours, in the existing `notifications` table. | No new table, so no migration |
+| T44 | 20 Dec 2026 | The Site Engineer does not open the DLR or the register; he sees his own entries and raises a revision from his entry screen. | PRD: register open to Managing Partner, PM, QS, Accounts, Viewer |
+| T45 | 20 Dec 2026 | The optional photo on an entry is still not built. | Optional in the PRD; needs a file route of its own |
 | T6 | 20 Dec 2026 | Migration files are written for Postgres and applied to SQLite for tests by `labour/schema.py`, which skips `pg-only` blocks and handles `ADD/DROP COLUMN IF [NOT] EXISTS`. Each file refuses to run in a schema that has no `sites` and `members` tables. | One set of files for live and tests; a script can never create the tables in the wrong schema |
 
 ### Open points
@@ -568,4 +598,5 @@ this branch, a draft pull request (never merged without discussion) is the route
 | A1.4 | Is "take over by anyone above" enough, or is date-range delegation to Lokesh and Vijay Bhaskar needed? | Take-over only |
 | A1.5 | Does routing start above the PM when the PM submits? | Routing starts from whoever submits (built this way) |
 | N1a | Work order number format | `CIF/WO/014` |
-| V1 | Vercel plan and its cron limits | To be confirmed by Murali |
+| V1 | Vercel plan and its cron limits; which scheduler calls the timed notices (section 8) | Nothing scheduled until decided |
+| W1 | Is there a fixed weekly day off, so it is not flagged as a missing DLR? | No: every day counts (T41) |

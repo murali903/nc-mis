@@ -6,11 +6,15 @@ the application without importing main.
 """
 from __future__ import annotations
 
+import hmac
+import os
+
 from fastapi import Body, FastAPI, File, Request, UploadFile
 from fastapi.responses import Response
 
+from .. import db
 from ..core import NotFound
-from . import access, attendance, masters, pdf, sheets, team, vendors, work_orders
+from . import access, attendance, dlr, masters, pdf, register as reg, reminders, sheets, team, vendors, work_orders
 
 PREFIX = "/api/labour"
 
@@ -220,3 +224,71 @@ def register(app: FastAPI, app_read, app_write) -> None:
     @app.post(DAY + "/mark-absent")
     def labour_mark_absent(site_id: str, day: str, request: Request, data: dict = Body(default={})):
         return write(request, lambda ctx: attendance.mark_absent(ctx, site_id, day, data))
+
+    # ------------------------------------------------------------------ the DLR: confirming, revising, the report
+    @app.get(DAY + "/dlr")
+    def labour_dlr(site_id: str, day: str, request: Request):
+        return read(request, lambda ctx: dlr.day_view(ctx, site_id, day))
+
+    @app.post(DAY + "/confirm")
+    def labour_dlr_confirm(site_id: str, day: str, request: Request):
+        return write(request, lambda ctx: dlr.confirm(ctx, site_id, day))
+
+    @app.post(DAY + "/unconfirm")
+    def labour_dlr_unconfirm(site_id: str, day: str, request: Request):
+        return write(request, lambda ctx: dlr.unconfirm(ctx, site_id, day))
+
+    @app.post(PREFIX + "/revisions")
+    def labour_revision_request(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: dlr.request_revision(ctx, data))
+
+    @app.post(PREFIX + "/revisions/{revision_id}/{decision}")
+    def labour_revision_decide(revision_id: str, decision: str, request: Request, data: dict = Body(default={})):
+        if decision not in ("approve", "return"):
+            raise NotFound("Unknown action")
+        return write(request, lambda ctx: dlr.decide_revision(ctx, revision_id, decision == "approve", data.get("remarks")))
+
+    @app.get(DAY + "/dlr/pdf")
+    def labour_dlr_pdf(site_id: str, day: str, request: Request, download: int = 0):
+        blob, name = read(request, lambda ctx: pdf.dlr_pdf(ctx, site_id, day))
+        return Response(content=blob, media_type="application/pdf", headers={
+            "Content-Disposition": '%s; filename="%s.pdf"' % ("attachment" if download else "inline", name), "Cache-Control": "no-store"})
+
+    # ------------------------------------------------------------------ the DLR register
+    @app.get(PREFIX + "/dlr/waiting")
+    def labour_dlr_waiting(request: Request):
+        return read(request, dlr.waiting)
+
+    @app.get(PREFIX + "/dlr/projects")
+    def labour_dlr_projects(request: Request, day: str = ""):
+        return read(request, lambda ctx: reg.all_projects(ctx, day))
+
+    @app.get(PREFIX + "/dlr/missing")
+    def labour_dlr_missing(request: Request):
+        return read(request, reg.missing)
+
+    @app.get(PREFIX + "/projects/{site_id}/dlr/calendar")
+    def labour_dlr_calendar(site_id: str, request: Request, month: str = ""):
+        return read(request, lambda ctx: reg.calendar(ctx, site_id, month))
+
+    @app.get(PREFIX + "/projects/{site_id}/dlr/register")
+    def labour_dlr_register(site_id: str, request: Request, month: str = ""):
+        blob, name = read(request, lambda ctx: reg.monthly_xlsx(ctx, site_id, month))
+        return Response(content=blob, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={
+            "Content-Disposition": 'attachment; filename="%s.xlsx"' % name, "Cache-Control": "no-store"})
+
+    # ------------------------------------------------------------------ timed notices (called by a scheduler, not by a person)
+    @app.api_route(PREFIX + "/cron/{job}", methods=["GET", "POST"])
+    def labour_cron(job: str, request: Request):
+        """Answers only to a caller that sends the scheduler's secret (CRON_SECRET, which Vercel sends by itself, or
+        MIS_CRON_SECRET). With no secret set on the server the endpoint does not exist."""
+        secret = os.environ.get("MIS_CRON_SECRET") or os.environ.get("CRON_SECRET") or ""
+        given = request.headers.get("authorization") or ""
+        if not secret or job not in reminders.JOBS or not hmac.compare_digest(given.encode("utf-8", "replace"), ("Bearer " + secret).encode()):
+            raise NotFound("Not found")
+        conn = db.connect()
+        try:
+            with db.tx(conn):
+                return reminders.run(conn, job)
+        finally:
+            conn.close()
