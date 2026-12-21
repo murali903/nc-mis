@@ -3,12 +3,15 @@
 import { h, mount, GET, POST, run, toast, icon, fdate, fdatetime, modal, field, select, section, pageHead, empty, listTable, askRemarks, session } from '../lib.js';
 import { L } from './state.js';
 
+// index.js imports this file, so the sign-in status is re-read here directly (it feeds the "waiting" count).
+const loadLabour = async () => { try { L.status = await GET('/labour/status'); } catch (e) { /* keep what we have */ } };
+
 export const dlrRoutes = [['/labour/dlr', home], ['/labour/dlr/:site', month], ['/labour/dlr/:site/:day', dayView]];
 
 const TONE = { not_entered: 'neutral', awaiting: 'warn', approved: 'success', revision_pending: 'warn', no_work: 'info' };
 const COLOUR = { not_entered: '#eceae6', awaiting: '#fbe9c6', approved: '#d5efdc', revision_pending: '#fbe9c6', no_work: '#dbe7f6' };
 export const dayBadge = (d) => h('span', { class: 'badge ' + (TONE[d.shown_status] || 'neutral') }, d.status_name + (d.shown_status === 'no_work' && d.no_work_reason_name ? ': ' + d.no_work_reason_name : ''));
-const today = () => L.status.today || new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+const today = () => new Date(Date.now() + 19800000).toISOString().slice(0, 10);      // the date in India, from the clock: what was loaded at sign-in goes stale at midnight
 const n = (x) => (x ? String(Math.round(x * 100) / 100) : '');
 const cell = (c) => (!c ? '' : [n(c.prw), c.nmr ? n(c.nmr) + ' DW' : ''].filter(Boolean).join(' + '));
 const dayHref = (site, day) => '#/labour/dlr/' + site + '/' + day;
@@ -97,7 +100,7 @@ async function openPdf(path) {
 async function dayView({ site, day }) {
   const view = h('div');
   const base = '/labour/projects/' + site + '/days/' + day;
-  const act = (btn, path, body, msg) => run(btn, async () => { draw(await POST(path, body)); }, msg);
+  const act = (btn, path, body, msg) => run(btn, async () => { await POST(path, body); await refresh(); await loadLabour(); }, msg);
   const draw = (d) => {
     const cats = d.categories;
     const date = h('input', { type: 'date', value: d.day, max: d.today, onchange: (e) => { if (e.target.value) location.hash = dayHref(site, e.target.value); } });
@@ -157,6 +160,7 @@ async function dayView({ site, day }) {
 
 // ---------------------------------------------------------------- a revision of one entry (also used from the entry screen)
 export function revisionDialog({ entry, title, categories, nmr, ot, done }) {
+  categories = categories || []; nmr = nmr || []; ot = ot || [];
   const count = (v) => h('input', { type: 'number', inputmode: 'numeric', min: 0, step: 1, value: v || '', placeholder: '0', style: 'width:100%;min-width:52px;text-align:center' });
   const rows = [];
   const body = h('tbody');

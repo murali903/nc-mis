@@ -1,6 +1,6 @@
 # Labour Bills and DLR module: technical design
 
-Status: Phase 1 built, all 7 steps (roles and team; masters and vendors; work orders; daily labour entry; the DLR with confirmation, revisions, register, PDF and Excel; timed notices). Steps 6 and 7 are tested by the automated tests and not yet on the preview. The scheduler itself is not switched on (see section 8). Branch `labour-module`. Nothing here is merged to `main`.
+Status: Phase 1 built, all 7 steps (roles and team; masters and vendors; work orders; daily labour entry; the DLR with confirmation, revisions, register, PDF and Excel; timed notices). Step 6 was checked on the preview on 21 Dec 2026 (register, calendar, DLR, confirm, revision R1, PDF and Excel); the Site Engineer's side, the WhatsApp picture and the timed notices were not. The scheduler itself is not switched on (see section 8). Branch `labour-module`. Nothing here is merged to `main`.
 Source requirements: "Labour Bills and DLR Module: Product Requirements", 14 Dec 2026
 (called "the PRD" below), as amended by the decisions in section 10.
 

@@ -7,7 +7,7 @@ export const entryRoutes = [['/labour/entry', entryHome], ['/labour/entry/:site/
 
 const TONE = { not_entered: 'neutral', awaiting: 'warn', approved: 'success', revision_pending: 'warn', no_work: 'info' };
 const dayBadge = (d) => h('span', { class: 'badge ' + (TONE[d.shown_status] || 'neutral') }, d.status_name + (d.shown_status === 'no_work' && d.no_work_reason_name ? ': ' + d.no_work_reason_name : ''));
-const today = () => L.status.today || new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+const today = () => new Date(Date.now() + 19800000).toISOString().slice(0, 10);      // the date in India, from the clock: what was loaded at sign-in goes stale at midnight
 const count = (v) => h('input', { type: 'number', inputmode: 'numeric', min: 0, step: 1, value: v || '', placeholder: '0', style: 'width:100%;min-width:56px;text-align:center' });
 const group = (label, kids, hint) => h('div', { class: 'field' }, h('span', null, label), kids, hint ? h('small', null, hint) : null);
 
