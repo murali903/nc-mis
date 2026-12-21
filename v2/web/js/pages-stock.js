@@ -102,7 +102,25 @@ async function lpList() {
     filters: [{ key: 'status', label: 'All statuses', options: Object.entries(LP_STATUS).map(([k, v]) => [k, v[0]]) }] }));
 }
 
+// The photo reader (PaddleOCR, our own small copy under /vendor, about 18 MB) loads only when a photo is attached.
+// The browser keeps it after the first time, so it is not downloaded again. The picture never leaves the phone.
+let ocrReady = null;
+function loadReader() {
+  if (!ocrReady) ocrReady = (async () => {
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});   // ask the browser not to clear the saved files to make room
+    const base = new URL('../vendor/paddleocr/', import.meta.url).href;
+    const m = await import(base + 'paddleocr.js');
+    m.ort.env.wasm.wasmPaths = base;
+    const svc = new m.PaddleOcrService({ model: { detection: base + 'det.ort', recognition: base + 'rec.ort', charactersDictionary: base + 'dict.txt' }, session: { executionProviders: ['wasm'], graphOptimizationLevel: 'all' } });
+    await svc.initialize();
+    return svc;
+  })().catch((e) => { ocrReady = null; throw e; });
+  return ocrReady;
+}
+async function readPhoto(blob) { return (await (await loadReader()).recognize(await blob.arrayBuffer())).text; }
+
 async function lpForm() {
+  if (S.lookups) setTimeout(() => loadReader().catch(() => {}), 1500);   // get the photo reader ready while the form is filled
   const sites = can('po.close') ? S.lookups.sites.filter((s) => s.active) : mySites();
   if (!sites.length) return empty('You are not assigned to a site', 'Ask the administrator to assign you.');
   const limit = Number(S.lookups.settings.local_purchase_limit || 10000);
@@ -115,16 +133,39 @@ async function lpForm() {
   const ed = rowsEditor({ rows, blank: () => ({ description: '', quantity: '', unit: '', amount: '' }), columns: [{ key: 'description', label: 'Item on the bill', width: '40%', catalogue: true }, { key: 'quantity', label: 'Quantity', type: 'number', cls: 'num', width: '100px' },
     { key: 'unit', label: 'Unit', list: 'units', width: '90px' }, { key: 'amount', label: 'Amount (Rs.)', type: 'number', cls: 'num', width: '130px' }],
     footer: () => h('tr', null, h('td', { colspan: 4, class: 'right' }, 'Bill total (limit ' + inr(limit) + ')'), h('td', { class: 'num', style: total() > limit ? 'color:var(--bad)' : '' }, inr(total())), h('td')) });
+  const billTotal = h('input', { type: 'number', min: '0', step: '0.01', placeholder: 'Total on the invoice' });
   const docs = []; const dl = h('ul', { class: 'files' });
   const file = h('input', { type: 'file', accept: 'image/*,.pdf', class: 'sr' });
-  file.addEventListener('change', async () => { const f = file.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); fd.append('category', 'bill'); const r = await run(null, () => api('POST', '/documents', fd)); if (r) { docs.push(r); dl.append(h('li', null, icon('clip', 15), r.filename)); } file.value = ''; });
+  file.addEventListener('change', async () => { const f = file.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); fd.append('category', 'bill'); const r = await run(null, () => api('POST', '/documents', fd)); if (r) { docs.push(r); dl.append(h('li', null, icon('clip', 15), r.filename)); await fillFromBill(r); } file.value = ''; });
+  // Read the bill's text and fill what is still empty. The person checks it before sending.
+  const fillFromBill = async (doc) => {
+    const isImage = /^image\//.test(doc.mime || '');
+    if (!isImage && !/pdf$/.test(doc.mime || '')) return;
+    const photo = isImage ? file.files[0] : null;
+    if (isImage && !photo) return;
+    let text;
+    if (isImage) {
+      toast('Reading the bill. This takes a few seconds.');
+      try { text = await readPhoto(photo); } catch (e) { toast('The photo could not be read. Type the details in.'); return; }
+    }
+    const r = await run(null, () => POST('/local/read-bill', { document_id: doc.id, text }));
+    if (!r) return;
+    if (r.error) { toast(r.error); return; }
+    const b = r.bill;
+    if (!vendor.value && b.vendor_name) vendor.value = b.vendor_name;
+    if (!bill.value && b.bill_no) bill.value = b.bill_no;
+    if (b.bill_date) date.value = b.bill_date;
+    if (b.items.length && !rows.some((x) => x.description || x.amount)) { rows.splice(0, rows.length, ...b.items.map((i) => ({ description: i.description, quantity: String(i.quantity), unit: i.unit, amount: String(i.amount) }))); ed.redraw(); }
+    else if (b.total && !billTotal.value && !rows.some((x) => x.amount)) billTotal.value = String(b.total);
+    toast(b.total ? 'Filled from the bill. Please check every figure before sending.' : 'Some details were filled. No total was found, so type it in.');
+  };
   const save = async (e) => {
-    const g = await run(e.currentTarget, () => POST('/local', { site_id: site.value, vendor_name: vendor.value, bill_no: bill.value, bill_date: date.value, reason: reason.value, items: rows, document_ids: docs.map((d) => d.id) }), 'Recorded and sent for approval');
+    const g = await run(e.currentTarget, () => POST('/local', { site_id: site.value, vendor_name: vendor.value, bill_no: bill.value, bill_date: date.value, reason: reason.value, items: rows, bill_total: billTotal.value, document_ids: docs.map((d) => d.id) }), 'Recorded and sent for approval');
     if (g) location.hash = '#/local/' + g.id;
   };
   return h('div', null, h('button', { class: 'back', onclick: () => history.back() }, 'Back'), pageHead('Record a local purchase', 'For bills up to ' + inr(limit) + '. Anything larger needs an indent.'),
     section('Bill', h('div', { class: 'form-grid' }, field('Site', site, { required: true }), field('Shop or vendor', vendor, { required: true }), field('Bill number', bill, { required: true }), field('Bill date', date, { required: true }), h('div', { class: 'wide' }, field('Reason', reason)))),
-    section('Items', ed.node), section('The bill', h('p', { class: 'muted' }, 'Attach a photo or PDF of the bill. It is required.'), dl, h('button', { class: 'btn sm', type: 'button', onclick: () => file.click() }, icon('upload', 15), 'Attach the bill'), file),
+    section('Items', ed.node, h('div', { class: 'form-grid', style: 'margin-top:12px' }, field('Or just the bill total', billTotal, { hint: 'If you only have the invoice, type its total here and leave the items empty.' }))), section('The bill', h('p', { class: 'muted' }, 'Attach a photo or PDF of the bill. It is required.'), dl, h('button', { class: 'btn sm', type: 'button', onclick: () => file.click() }, icon('upload', 15), 'Attach the bill'), file),
     h('div', { class: 'actions', style: 'justify-content:flex-end' }, h('button', { class: 'btn', onclick: () => history.back() }, 'Cancel'), h('button', { class: 'btn primary', onclick: save }, icon('send', 16), 'Record and send for approval')));
 }
 

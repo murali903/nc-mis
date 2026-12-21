@@ -528,6 +528,8 @@ def dashboard(ctx: Ctx, frm: str = "", to: str = "") -> dict:
             "to_issue": sum(1 for p in pos if p["status"] == "approved"),
             "awaiting_delivery": sum(1 for p in pos if p["status"] in ("issued", "partially_fulfilled")),
             "po_value_month": sum(p["total"] or 0 for p in live_po if p["status"] in COMMITTED and p["issued_at"] and in_month(_day(p["issued_at"]) if period else p["issued_at"])),
+            # Bills bought without a PO count as ordered too; a rejected one does not.
+            "local_value_month": sum(x["total"] or 0 for x in lps if x["status"] != "rejected" and in_month(x["bill_date"] or x["created_at"])),
             "receipts_30d": sum(1 for g in grns if not g.get("reversed_at") and in_30(g["received_at"])),
             "flagged_receipts": sum(1 for g in grns if g["flagged"] and not g.get("reversed_at") and (not period or within(g["received_at"]))),
             "local_pending": sum(1 for x in lps if x["status"] == "pending_approval"),

@@ -65,7 +65,7 @@ async function dashboardBody(q, periodKey, picker) {
   }
   if (d.totals.po_value_open || can('po.create')) add('Live purchase orders', d.totals.open_pos, 'cart', '#/pos', { sub: d.totals.po_value_open ? inr(d.totals.po_value_open) + ' on order' : null });
   if (m.period) { add('Indents raised', m.indents_raised, 'file', '#/indents', { sub: label }); if (can('po.create') || can('po.view_company')) add('Orders issued', m.pos_issued, 'send', '#/pos', { sub: label }); }
-  if (can('po.create') || can('po.view_company')) add(m.period ? 'Value ordered' : 'Ordered this month', inr(m.po_value_month), 'cart', '#/pos', { sub: m.period ? label : null });
+  if (can('po.create') || can('po.view_company')) add(m.period ? 'Value ordered' : 'Ordered this month', inr((m.po_value_month || 0) + (m.local_value_month || 0)), 'cart', '#/pos', { sub: [m.period ? label : null, m.local_value_month ? inr(m.local_value_month) + ' bought without a PO' : null].filter(Boolean).join(' · ') || null });
   if (can('receipt.record')) add('Deliveries to receive', d.store.length, 'package', '#/receipts/new', { alert: d.store.length > 0 });
   add(m.period ? 'Receipts' : 'Receipts, last 30 days', m.receipts_30d, 'package', '#/receipts', { sub: m.flagged_receipts ? m.flagged_receipts + ' damaged or rejected' : null });
   add('Completed indents', m.completed_indents, 'checkc', '#/indents');

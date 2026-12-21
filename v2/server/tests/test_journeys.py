@@ -258,6 +258,24 @@ class Journey(unittest.TestCase):
         self.refused("store1", "POST", "/local/%s/approve" % lp["id"], json={"remarks": "me"})
         self.call("pm", "POST", "/local/%s/approve" % lp["id"], json={"remarks": "ok"})
         self.assertTrue(any(lp["number"] in n["text"] for n in self.call("md", "GET", "/notifications").json()))
+        # A bill with no PO counts in "ordered this month"; only its total is needed.
+        month = lambda: self.call("md", "GET", "/dashboard").json()["more"]["local_value_month"]
+        before = month()
+        only_total = body(0, [up()]); only_total["items"] = []; only_total["bill_total"] = 1200.50
+        lp2 = self.call("store1", "POST", "/local", json=only_total).json()
+        self.assertEqual(lp2["total"], 1200.50)
+        self.assertEqual(month(), before + 1200.50)
+        self.call("pm", "POST", "/local/%s/reject" % lp2["id"], json={"remarks": "no"})
+        self.assertEqual(month(), before)
+
+    def test_12b_read_a_bill(self):
+        did = self.call("store1", "POST", "/documents", files={"file": ("bill.jpg", io.BytesIO(b"\xff\xd8\xff"), "image/jpeg")}, data={"category": "bill"}).json()["id"]
+        text = "Sri Lakshmi Hardware\nInvoice No: INV-204\nDate: 12/12/2026\nSub Total 1,000.00\nGST 180.00\nGrand Total Rs. 1,180.00"
+        bill = self.call("store1", "POST", "/local/read-bill", json={"document_id": did, "text": text}).json()["bill"]
+        self.assertEqual((bill["total"], bill["bill_no"], bill["bill_date"]), (1180.0, "INV-204", "2026-12-12"))
+        self.assertIn("error", self.call("store1", "POST", "/local/read-bill", json={"document_id": did}).json())   # a photo's text must come from the browser
+        self.refused("site1", "POST", "/local/read-bill", json={"document_id": did, "text": text})   # not someone who records purchases
+        self.refused("proc", "POST", "/local/read-bill", json={"document_id": did, "text": text})    # not their own upload
 
     # -- 13. each role tries what it must not
     def test_13_refusals_and_visibility(self):

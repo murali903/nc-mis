@@ -190,8 +190,14 @@ def record_local(ctx: Ctx, data: dict) -> dict:
         if q <= 0 or amt <= 0:
             raise RuleError("Item %d: quantity and amount must be more than zero" % n)
         its.append((desc, clean(it.get("unit")), float(q), float(amt)))
+    if not its and clean(data.get("bill_total")):
+        # Only the bill's total was typed from the invoice: record it as one line.
+        amt = money2(data.get("bill_total"), "Bill total")
+        if amt <= 0:
+            raise RuleError("The bill total must be more than zero")
+        its.append(("As per bill", "lot", 1.0, float(amt)))
     if not its:
-        raise RuleError("Add at least one item from the bill")
+        raise RuleError("Add the items from the bill, or type the bill total")
     total = sum((Decimal(str(i[3])) for i in its), Decimal(0))
     limit = num(setting(conn, ctx.company_id, "local_purchase_limit", "10000"))
     if total > limit:

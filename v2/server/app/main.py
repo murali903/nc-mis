@@ -10,8 +10,9 @@ from pathlib import Path
 from fastapi import Body, FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 
-from . import accounts, admin, pdfdocs, core, db, indents, insights, pos, receipts, storage, views
+from . import accounts, admin, billread, pdfdocs, core, db, indents, insights, pos, receipts, storage, views
 from .core import Ctx, Forbidden, NotFound
 from .domain import model
 from .domain.model import RuleError
@@ -22,6 +23,7 @@ MAX_UPLOAD = (4 if db.SERVERLESS else 10) * 1024 * 1024
 ALLOWED = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".heic", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".dwg", ".txt"}
 
 app = FastAPI(title="Navya Procure", docs_url="/api/docs", openapi_url="/api/openapi.json")
+app.add_middleware(GZipMiddleware, minimum_size=2048)   # the 12 MB reader engine travels as about 4 MB
 
 
 def _seed_preview(conn):
@@ -656,6 +658,32 @@ async def upload(request: Request, file: UploadFile = File(...), entity_type: st
     return write(request, go)
 
 
+@app.post("/api/local/read-bill")
+def read_bill(request: Request, data: dict = Body(...)):
+    """Read an uploaded bill (its own text, or the text the browser read from a photo) for the form to fill. Nothing is saved."""
+    def go(ctx: Ctx):
+        if not (ctx.me.can(model.RECEIPT_RECORD) or ctx.me.can(model.PO_CLOSE)):
+            raise Forbidden("Only a storekeeper or the procurement manager records local purchases")
+        d = db.row(ctx.conn, "SELECT * FROM documents WHERE id=? AND company_id=? AND uploaded_by=?", (str(data.get("document_id") or ""), ctx.company_id, ctx.id))
+        if not d:
+            raise NotFound("File not found")
+        text = data.get("text")
+        blob = None
+        if not isinstance(text, str):
+            text = None
+            try:
+                blob = storage.get(d["stored_name"])
+            except storage.StorageError:
+                raise RuleError("The file store could not be reached. Try again shortly.")
+            if blob is None:
+                raise NotFound("The stored file is missing")
+        try:
+            return {"bill": billread.read_bill(blob, d["mime"], text[:20000] if text else text)}
+        except billread.BillReadError as e:
+            return {"error": str(e)}
+    return write(request, go)
+
+
 def _check_attach(ctx: Ctx, etype: str, eid: str) -> None:
     if etype == "indent":
         i = indents.load(ctx, eid)
@@ -769,7 +797,8 @@ class _NoCacheStatic(StaticFiles):
     """Screens change often while this is under development: always revalidate."""
     async def get_response(self, path, scope):
         resp = await super().get_response(path, scope)
-        resp.headers["Cache-Control"] = "no-cache"
+        # The bundled photo reader never changes: keep it on the phone for a year instead of asking again.
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable" if path.replace("\\", "/").startswith("vendor/") else "no-cache"
         return resp
 
 
