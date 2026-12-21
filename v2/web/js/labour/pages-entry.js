@@ -8,7 +8,7 @@ export const entryRoutes = [['/labour/entry', entryHome], ['/labour/entry/:site/
 const TONE = { not_entered: 'neutral', awaiting: 'warn', approved: 'success', revision_pending: 'warn', no_work: 'info' };
 const dayBadge = (d) => h('span', { class: 'badge ' + (TONE[d.shown_status] || 'neutral') }, d.status_name + (d.shown_status === 'no_work' && d.no_work_reason_name ? ': ' + d.no_work_reason_name : ''));
 const today = () => new Date(Date.now() + 19800000).toISOString().slice(0, 10);      // the date in India, from the clock: what was loaded at sign-in goes stale at midnight
-const count = (v) => h('input', { type: 'number', inputmode: 'numeric', min: 0, step: 1, value: v || '', placeholder: '0', style: 'width:100%;min-width:56px;text-align:center' });
+const count = (v) => h('input', { type: 'number', inputmode: 'numeric', min: 0, step: 1, value: v || '', placeholder: '0', style: 'width:100%;min-width:0;text-align:center' });
 const group = (label, kids, hint) => h('div', { class: 'field' }, h('span', null, label), kids, hint ? h('small', null, hint) : null);
 
 // Sends someone with one project straight to it; others pick the project first.
@@ -86,7 +86,7 @@ async function entry({ site, day, query }) {
       const c = m.categories.find((x) => x.id === catId) || { id: catId, name: (line && line.name) || 'Category' };
       const r = { cat: catId, full: count(line && line.prw_full), half: count(line && line.prw_half),
         nfull: nmrOk(catId) ? count(line && line.nmr_full) : null, nhalf: nmrOk(catId) ? count(line && line.nmr_half) : null,
-        ot: otOk(catId) ? h('input', { type: 'number', inputmode: 'decimal', min: 0, step: 'any', value: line && line.nmr_ot_hours ? line.nmr_ot_hours : '', placeholder: '0', style: 'width:100%;min-width:56px;text-align:center' }) : null };
+        ot: otOk(catId) ? h('input', { type: 'number', inputmode: 'decimal', min: 0, step: 'any', value: line && line.nmr_ot_hours ? line.nmr_ot_hours : '', placeholder: '0', style: 'width:100%;min-width:0;text-align:center' }) : null };
       [r.full, r.half, r.nfull, r.nhalf, r.ot].forEach((i) => { if (i) i.disabled = frozen; });
       r.tr = h('tr', null, h('td', null, h('strong', null, c.name)), h('td', null, r.full), h('td', null, r.half),
         anyNmr ? h('td', null, r.nfull || '') : null, anyNmr ? h('td', null, r.nhalf || '') : null, w.ot_categories.length ? h('td', null, r.ot || '') : null);
@@ -111,7 +111,7 @@ async function entry({ site, day, query }) {
       h('div', { style: 'display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap' },
         h('div', null, h('strong', { style: 'font-size:16px' }, w.vendor), h('div', { class: 'muted small' }, w.number + ' · ' + w.work_head + (w.expected_strength != null ? ' · expected ' + w.expected_strength : ''))), state),
       e && e.on_behalf_of_name ? h('div', { class: 'muted small', style: 'margin-top:4px' }, 'Entered by ' + e.entered_by_name + ' on behalf of ' + e.on_behalf_of_name) : null,
-      h('div', { class: 'table-wrap', style: 'margin-top:10px' }, h('table', { class: 'table' }, h('thead', null, h('tr', null, h('th', null, 'Category'), h('th', null, 'Full day'), h('th', null, 'Half day'),
+      h('div', { class: 'table-wrap', style: 'margin-top:10px' }, h('table', { class: 'table entry-grid' }, h('thead', null, h('tr', null, h('th', null, 'Category'), h('th', null, 'Full day'), h('th', null, 'Half day'),
         anyNmr ? h('th', null, 'Daily wage full') : null, anyNmr ? h('th', null, 'Daily wage half') : null, w.ot_categories.length ? h('th', null, 'Overtime hours') : null)), body)),
       frozen ? null : h('div', { style: 'margin-top:8px' }, more),
       h('div', { class: 'form-grid', style: 'margin-top:10px' },
@@ -165,7 +165,7 @@ async function board({ site, day }) {
       { key: 'filled', label: 'Done', render: (r) => !r.assigned ? h('span', { class: 'muted' }, 'No vendors') : (r.done ? h('span', { class: 'badge success' }, 'All ' + r.assigned) : h('span', { class: 'badge warn' }, r.filled + ' / ' + r.assigned)) },
       { key: 'pending', label: 'Pending vendors', sortable: false, render: (r) => r.pending.length ? r.pending.map((p) => p.vendor).join(', ') : '' },
       { key: 'last_saved', label: 'Last saved', render: (r) => r.last_saved ? fdatetime(r.last_saved) : '' },
-      { key: 'confirmer_name', label: 'Confirmed by', render: (r) => r.confirmer_name || h('span', { class: 'badge danger' }, 'Nobody above') },
+      { key: 'confirmer_name', label: 'Confirms the day', render: (r) => r.confirmer_name || h('span', { class: 'badge danger' }, 'Nobody above') },
       b.can_act ? { key: 'actions', label: '', sortable: false, render: (r) => r.pending.length ? h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
         h('button', { class: 'btn sm', onclick: (e) => { e.stopPropagation(); act('/remind', { member_id: r.member_id }, 'Reminder sent to ' + r.name); } }, 'Remind'),
         h('button', { class: 'btn sm', onclick: (e) => { e.stopPropagation(); act('/mark-absent', { member_id: r.member_id, absent: !r.absent }, r.absent ? 'Marked present' : 'Marked absent'); } }, r.absent ? 'Mark present' : 'Mark absent'),

@@ -202,3 +202,6 @@ input:disabled, select:disabled, textarea:disabled { background: #f6f3f1; color:
 .hbars { display: grid; gap: 9px; } .hbar { display: grid; grid-template-columns: minmax(90px, 34%) 1fr auto; gap: 10px; align-items: center; font-size: 13px; } .hbar .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .hbar .track { height: 12px; background: #eee9ea; border-radius: 3px; overflow: hidden; } .hbar .track i { display: block; height: 100%; border-radius: 3px; } .hbar b { font-variant-numeric: tabular-nums; min-width: 70px; text-align: right; }
 .columns { width: 100%; height: auto; max-height: 230px; }
 .funnel { display: grid; gap: 8px; } .f-row { display: grid; grid-template-columns: 130px 1fr 36px 40px; gap: 10px; align-items: center; font-size: 13px; } .f-track { height: 26px; background: #f1eced; border-radius: 3px; } .f-track i { display: block; height: 100%; background: var(--brand); border-radius: 3px; } .f-row small { color: var(--muted); }
+
+/* Labour: the daily entry grid keeps all four count columns on a phone */
+.entry-grid { table-layout: fixed; width: 100%; } .entry-grid th, .entry-grid td { padding: 8px 5px; white-space: normal; } .entry-grid th { font-size: 10.5px; letter-spacing: 0; } .entry-grid th:first-child, .entry-grid td:first-child { width: 26%; } .entry-grid input { min-width: 0; padding: 0 4px; }

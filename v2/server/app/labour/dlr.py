@@ -48,13 +48,13 @@ def _entries(ctx: Ctx, day_id: str) -> list[dict]:
     return db.rows(ctx.conn, "SELECT * FROM lb_attendance_entries WHERE day_id=? ORDER BY created_at", (day_id,))
 
 
-def _may_view(ctx: Ctx, a: scope.Access, site_id: str, entries: list[dict]) -> None:
+def _may_view(ctx: Ctx, a: scope.Access, site_id: str, entries: list[dict], what: str = "see the daily labour report") -> None:
     """The DLR is open to the roles of the register, and to whoever confirms one of its entries."""
     if a.any and a.sees_project(site_id) and a.can(scope.DLR_VIEW, site_id):
         return
     if any(_can_confirm(ctx, e["engineer_id"]) for e in entries):
         return
-    acc.need(a, scope.DLR_VIEW, site_id, "see the daily labour report")
+    acc.need(a, scope.DLR_VIEW, site_id, what)
 
 
 def _missing(ctx: Ctx, site_id: str, day: dt.date, entries: list[dict]) -> list[dict]:
@@ -76,7 +76,7 @@ def confirm(ctx: Ctx, site_id, day, data: dict | None = None) -> dict:
     d = att.parse_day(day)
     row = att.day_row(ctx, site["id"], d)
     entries = _entries(ctx, row["id"]) if row else []
-    _may_view(ctx, a, site["id"], entries)
+    _may_view(ctx, a, site["id"], entries, "confirm the daily labour report")
     if team.project_status(site) == "closed":
         raise RuleError("This project is closed, so nothing on it can be changed")
     if not row or row["status"] == ds.NO_WORK or not entries:

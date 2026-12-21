@@ -278,7 +278,6 @@ def register(app: FastAPI, app_read, app_write) -> None:
             "Content-Disposition": 'attachment; filename="%s.xlsx"' % name, "Cache-Control": "no-store"})
 
     # ------------------------------------------------------------------ timed notices (called by a scheduler, not by a person)
-    @app.api_route(PREFIX + "/cron/{job}", methods=["GET", "POST"])
     def labour_cron(job: str, request: Request):
         """Answers only to a caller that sends the scheduler's secret (CRON_SECRET, which Vercel sends by itself, or
         MIS_CRON_SECRET). With no secret set on the server the endpoint does not exist."""
@@ -292,3 +291,7 @@ def register(app: FastAPI, app_read, app_write) -> None:
                 return reminders.run(conn, job)
         finally:
             conn.close()
+
+    # Vercel's scheduler calls with GET; a person or another scheduler may use POST. One handler, two named routes.
+    app.add_api_route(PREFIX + "/cron/{job}", labour_cron, methods=["GET"], name="labour_cron_get", operation_id="labour_cron_get")
+    app.add_api_route(PREFIX + "/cron/{job}", labour_cron, methods=["POST"], name="labour_cron_post", operation_id="labour_cron_post")
