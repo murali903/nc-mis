@@ -231,8 +231,8 @@ def register(app: FastAPI, app_read, app_write) -> None:
         return read(request, lambda ctx: dlr.day_view(ctx, site_id, day))
 
     @app.post(DAY + "/confirm")
-    def labour_dlr_confirm(site_id: str, day: str, request: Request):
-        return write(request, lambda ctx: dlr.confirm(ctx, site_id, day))
+    def labour_dlr_confirm(site_id: str, day: str, request: Request, data: dict = Body(default={})):
+        return write(request, lambda ctx: dlr.confirm(ctx, site_id, day, data))
 
     @app.post(DAY + "/unconfirm")
     def labour_dlr_unconfirm(site_id: str, day: str, request: Request):

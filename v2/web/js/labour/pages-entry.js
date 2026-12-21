@@ -60,6 +60,11 @@ async function entry({ site, day, query }) {
     mount(view, pageHead('Daily labour entry', m.on_behalf ? 'On behalf of ' + m.engineer.name : 'Your vendors for the day'), head, notes,
       cards.length ? cards : (locked ? null : (m.can_fill_on_behalf && !m.on_behalf ? empty('No vendors assigned to you', 'To enter for a site engineer, open the DLR status board and use Fill on behalf.') : empty('No vendors assigned to you', 'The project manager assigns site engineers to each work order. Until then there is nothing to fill here.'))),
       prov.length ? h('h3', { style: 'margin:18px 0 10px' }, 'Provisional (no work order)') : null, prov,
+      (m.revisions || []).length ? section('Revisions of your entries', h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('tbody', null, m.revisions.map((r) => h('tr', null,
+        h('td', null, h('strong', null, 'R' + r.revision_no), h('div', { class: 'muted small' }, r.vendor)), h('td', null, r.reason, h('div', { class: 'muted small' }, 'Entered by ' + (r.entered_by_name || '') + ', ' + fdatetime(r.entered_at))),
+        h('td', null, r.status === 'pending' ? h('span', { class: 'badge warn' }, 'Waiting for ' + (r.decider_name || 'approval'))
+          : [h('span', { class: 'badge ' + (r.status === 'approved' ? 'success' : 'danger') }, r.status === 'approved' ? 'Approved' : 'Returned'),
+            h('div', { class: 'muted small' }, (r.decided_by_name || '') + ', ' + fdatetime(r.decided_at)), r.decision_remarks ? h('div', { class: 'small' }, r.decision_remarks) : null]))))))) : null,
       locked || ownScreenOfManager ? null : h('button', { class: 'btn', style: 'margin-top:6px', onclick: () => provisionalDialog(m, () => refresh()) }, icon('plus', 15), 'Add provisional vendor'),
       locked || ownScreenOfManager ? null : h('p', { class: 'muted small', style: 'margin-top:8px' }, 'For a vendor working on site whose work order is not approved yet. The vendor must already be in the list.'));
   };

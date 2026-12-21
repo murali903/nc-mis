@@ -11,6 +11,7 @@ from reportlab.platypus import Spacer
 
 from .. import core, db, pdfdocs
 from ..core import Ctx, Forbidden
+from ..domain.model import RuleError
 from ..pdfdocs import P, W, fdate, inr, num, rupees_in_words
 from . import access as acc
 from . import attendance, dlr, work_orders
@@ -62,7 +63,8 @@ def work_order_pdf(ctx: Ctx, wo_id: str) -> tuple[bytes, str]:
                                  [["R%d" % r["revision_no"], fdate(r["approved_at"]), r["reason"] or ("Original work order" if r["revision_no"] == 0 else ""), name(r["approved_by"])] for r in approved],
                                  [20 * mm, 28 * mm, W - 20 * mm - 28 * mm - 50 * mm, 50 * mm])]
     story += [Spacer(1, 14 * mm),
-              pdfdocs._pair(pdfdocs._box("For %s" % co["name"], [("Approved by", d["decided_by_name"] or ""), ("Signature", " \n ")], W / 2 - 2 * mm),
+              pdfdocs._pair(pdfdocs._box("For %s" % co["name"], [("Approved by", ("%s, %s" % (d["decided_by_name"] or "", pdfdocs.fdatetime(d["decided_at"]))) if d["status"] in (ws.ACTIVE, ws.CLOSED) else "Not approved yet"),
+                                                                ("Signature", " \n ")], W / 2 - 2 * mm),
                             pdfdocs._box("Accepted by the vendor", [("Name", " "), ("Signature and date", " \n ")], W / 2 - 2 * mm))]
     return pdfdocs._build("Work order " + number, story, pdfdocs._stamp()), "Work-order-" + number.replace("/", "-")
 
@@ -79,12 +81,27 @@ def _cell(c) -> str:
     return " + ".join(x for x in (_n(c["prw"]), _n(c["nmr"]) + " DW" if c["nmr"] else "") if x)
 
 
+def _people(ln: dict) -> str:
+    """One line of an entry in people, not man-days: "Carpenter 6 full, 2 half; daily wage 1 full; overtime 3 h"."""
+    def part(full, half):
+        return ", ".join(x for x in ("%d full" % full if full else "", "%d half" % half if half else "") if x)
+    own, dw = part(ln["prw_full"], ln["prw_half"]), part(ln["nmr_full"], ln["nmr_half"])
+    bits = [own] if own else []
+    if dw:
+        bits.append("daily wage " + dw)
+    if ln.get("nmr_ot_hours"):
+        bits.append("overtime %s h" % _n(float(ln["nmr_ot_hours"])))
+    return "%s %s" % (ln["name"], "; ".join(bits))
+
+
 def dlr_pdf(ctx: Ctx, site_id, day) -> tuple[bytes, str]:
     """The Daily Labour Report of one project and date. Headcounts only: it carries no money."""
     a = acc.load(ctx)
     site = attendance._site(ctx, site_id)
     acc.need(a, scope.DLR_VIEW, site["id"], "print the daily labour report")
     d = attendance.parse_day(day)
+    if d > core.today():
+        raise RuleError("There is no labour report for a date that has not come yet")
     r = dlr.report(ctx, site, d)
     co = pdfdocs._company(ctx)
     story = [pdfdocs._po_header(co, pdfdocs._site_office(ctx.conn, site["id"])), P("DAILY LABOUR REPORT", "title")]
@@ -96,14 +113,14 @@ def dlr_pdf(ctx: Ctx, site_id, day) -> tuple[bytes, str]:
         story.append(P("No work on this date. %s" % (r["no_work_note"] or ""), "body"))
     cats = r["categories"]
     cell = _cell
-    cw = min(18 * mm, (W - 62 * mm - 16 * mm) / max(1, len(cats)))
-    widths = [W - cw * len(cats) - 16 * mm] + [cw] * len(cats) + [16 * mm]
+    cw = min(18 * mm, (W - 62 * mm - 20 * mm) / max(1, len(cats)))
+    widths = [W - cw * len(cats) - 20 * mm] + [cw] * len(cats) + [20 * mm]
     head = [("Vendor and work head", False)] + [(c["name"], True) for c in cats] + [("Man-days", True)]
 
     def block(title, groups):
         if not groups:
             return []
-        rows = [["%s\n%s%s" % (g["vendor"], g["work_head"], " · " + g["number"] if g["number"] else "")] + [cell(g["cells"].get(c["id"])) for c in cats] + [_n(g["man_days"]) or "0"] for g in groups]
+        rows = [["%s\n%s%s" % (g["vendor"], g["work_head"], (" · " + g["number"] if g["number"] else "") + ("\nOvertime %s h" % _n(g["ot_hours"]) if g["ot_hours"] else ""))] + [cell(g["cells"].get(c["id"])) for c in cats] + [_n(g["man_days"]) or "0"] for g in groups]
         return [P(title, "label"), pdfdocs._table(head, rows, widths), Spacer(1, 3 * mm)]
 
     story += block("LABOUR ON SITE (DW = on daily wages)", r["rows"]) + block("PROVISIONAL (NO WORK ORDER YET)", r["provisional_rows"])
@@ -121,9 +138,9 @@ def dlr_pdf(ctx: Ctx, site_id, day) -> tuple[bytes, str]:
                 who = e["engineer_name"] or ""
                 if e["on_behalf_of_name"]:
                     who += " (entered by %s)" % e["entered_by_name"]
-                what = "No labour today" if e["no_labour"] else ", ".join("%s %s" % (ln["name"], cell(dlr._cells([ln])[ln["labour_category_id"]])) for ln in e["lines"])
+                what = "No labour today" if e["no_labour"] else ", ".join(_people(ln) for ln in e["lines"])
                 notes = " ".join(x for x in (e["activity_note"], ("Daily wage for: " + e["nmr_purpose"]) if e["nmr_purpose"] else None) if x)
-                rows.append([g["vendor"], who, what, notes])
+                rows.append([g["vendor"] + (" (provisional)" if g["provisional"] else ""), who, what, notes])
         story.append(pdfdocs._table([("Vendor", False), ("Site engineer", False), ("Count", False), ("Location / activity", False)], rows, [38 * mm, 38 * mm, 50 * mm, W - 126 * mm]))
     done = [v for v in r["revisions"] if v["status"] == "approved"]
     if done:

@@ -588,6 +588,8 @@ this branch, a draft pull request (never merged without discussion) is the route
 | T43 | 20 Dec 2026 | The timed notices avoid repeats by looking for the same notice to the same person in the last 20 hours, in the existing `notifications` table. | No new table, so no migration |
 | T44 | 20 Dec 2026 | The Site Engineer does not open the DLR or the register; he sees his own entries and raises a revision from his entry screen. | PRD: register open to Managing Partner, PM, QS, Accounts, Viewer |
 | T45 | 20 Dec 2026 | The optional photo on an entry is still not built. | Optional in the PRD; needs a file route of its own |
+| T46 | 21 Dec 2026 | Role-by-role test (four testers acting as 13 people on one database, then a retest): 40 findings fixed. The main ones: a Site Engineer gets work order history without remarks, and no terms or percent settings; a closed project is read-only for every action and a project on hold takes no approvals; a confirm covers only the caller's own engineers, and stepping in for another boss is a separate, notified "take over"; only the person who confirmed can take it back; no entry before a work order's start date; overtime needs its daily-wage workers (16 h a worker at most); a provisional entry becomes the work order entry instead of a second count; people taken off a project lose its work orders and assignments; approval refused for a blocked vendor; the print names no approver until approved. | Reports in the test folder; tests in `test_dlr.py` (class Hardening) |
+| T47 | 21 Dec 2026 | A no-work day can be marked up to 14 days back, so an old "Missing DLR" can be closed. | T41 |
 | T6 | 20 Dec 2026 | Migration files are written for Postgres and applied to SQLite for tests by `labour/schema.py`, which skips `pg-only` blocks and handles `ADD/DROP COLUMN IF [NOT] EXISTS`. Each file refuses to run in a schema that has no `sites` and `members` tables. | One set of files for live and tests; a script can never create the tables in the wrong schema |
 
 ### Open points
@@ -599,4 +601,9 @@ this branch, a draft pull request (never merged without discussion) is the route
 | A1.5 | Does routing start above the PM when the PM submits? | Routing starts from whoever submits (built this way) |
 | N1a | Work order number format | `CIF/WO/014` |
 | V1 | Vercel plan and its cron limits; which scheduler calls the timed notices (section 8) | Nothing scheduled until decided |
+| Q1 | Should a boss higher up need the same explicit "take over" to decide a revision (today anyone up the line can approve it at once; the nearest boss is told)? | As built |
+| Q2 | What should blocking a vendor stop: daily entry on its active work orders too? | Only new work orders and approvals |
+| Q3 | What should "On hold" stop besides new work orders and approvals (daily entry continues today)? | As built |
+| Q4 | Several work orders to one vendor under one work head, each inside the PM's limit: warn (today) or count them together against the limit? | Warn only |
+| Q5 | One pending revision per project-day, and R1/R2 shared by all engineers of the day | As in the PRD |
 | W1 | Is there a fixed weekly day off, so it is not flagged as a missing DLR? | No: every day counts (T41) |

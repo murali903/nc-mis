@@ -99,7 +99,23 @@ class Confirming(Case):
         for who in ("se1", "se2", "qs", "acc", "out", "admin"):
             with self.assertRaises((Forbidden, NotFound), msg=who):
                 dlr.confirm(self.as_(who), "cif", day())
-        self.assertEqual(dlr.confirm(self.as_("ops"), "cif", day())["confirmed_by"], ["Lokesh"])      # the PM's boss may step in; his name is kept
+        with self.assertRaises(Forbidden):
+            dlr.confirm(self.as_("ops"), "cif", day())                    # not his engineers: not by an ordinary confirm
+        v = dlr.day_view(self.as_("ops"), "cif", day())
+        self.assertEqual((v["can"]["confirm"], v["can"]["take_over"], v["can"]["take_over_for"]), (0, 1, ["Project Manager"]))
+        self.assertEqual(dlr.confirm(self.as_("ops"), "cif", day(), {"take_over": True})["confirmed_by"], ["Lokesh"])      # the PM's boss steps in knowingly; his name is kept
+        self.assertTrue(any("Lokesh confirmed the labour entries" in r["text"] for r in db.rows(self.conn, "SELECT text FROM notifications WHERE member_id='pm'")))
+
+    def test_a_boss_above_both_confirms_only_his_own_engineers_unless_he_takes_over(self):
+        self.conn.execute("UPDATE members SET reports_to='ops' WHERE id='se2'")
+        wo.set_engineers(self.as_("pm"), self.wo, {"member_ids": ["se1", "se2"]})
+        self.entry("se1")
+        self.entry("se2", activity_note="Block B")
+        v = dlr.confirm(self.as_("ops"), "cif", day())                    # ops is se2's boss and also above the PM
+        self.assertEqual((v["shown_status"], v["confirmed_by"], v["can"]["take_over"]), ("awaiting", ["Lokesh"], 1))
+        with self.assertRaises(RuleError):
+            dlr.unconfirm(self.as_("md"), "cif", day())                   # only the person who confirmed takes it back
+        self.assertEqual(dlr.unconfirm(self.as_("ops"), "cif", day())["confirmed_by"], [])
 
     def test_two_bosses_each_confirm_their_own_engineers_and_the_day_locks_when_both_are_in(self):
         self.conn.execute("UPDATE members SET reports_to='ops' WHERE id='se2'")
@@ -232,6 +248,18 @@ class Revisions(Case):
         with self.assertRaises(RuleError):
             self.change()
 
+    def test_a_revision_keeps_the_compulsory_location_and_the_engineer_reads_the_outcome(self):
+        r = self.change(activity_note=None)                               # not sent: the old location stays
+        v = dlr.decide_revision(self.as_("pm"), r["id"], False, "Show me the muster")
+        mine = att.my_day(self.as_("se1"), "cif", day())["revisions"]
+        self.assertEqual([(x["status"], x["decision_remarks"], x["decided_by_name"]) for x in mine], [("returned", "Show me the muster", "Project Manager")])
+        self.assertEqual(db.row(self.conn, "SELECT link FROM notifications WHERE member_id='se1' ORDER BY id DESC LIMIT 1")["link"], "#/labour/entry/cif/" + day())
+        wo.set_engineers(self.as_("pm"), self.wo, {"member_ids": ["se1", "se2"]})
+        with self.assertRaises(RuleError):
+            self.change(activity_note="")                                 # two engineers now: the location cannot be wiped
+        with self.assertRaises((Forbidden, NotFound)):
+            dlr.decide_revision(self.as_("out"), self.change()["id"], True)
+
     def test_daily_wage_rules_hold_in_a_revision(self):
         with self.assertRaises(RuleError):
             self.change(lines=[{"labour_category_id": self.helper, "nmr_full": 2}], nmr_purpose="x")       # no manpower item for helpers
@@ -239,6 +267,116 @@ class Revisions(Case):
             self.change(lines=[{"labour_category_id": self.carp, "nmr_full": 2}])                          # purpose missing
         r = self.change(lines=[{"labour_category_id": self.carp, "nmr_full": 2}], nmr_purpose="Cleaning")
         self.assertEqual(dlr.decide_revision(self.as_("pm"), r["id"], True)["rows"][0]["man_days_nmr"], 2.0)
+
+
+class Hardening(Case):
+    """What the role-by-role test of 21 Dec 2026 found."""
+
+    def test_no_entry_before_the_work_order_starts_and_overtime_needs_its_workers(self):
+        with self.assertRaises(RuleError):
+            self.entry(on=-4)                                             # starts three days ago
+        for lines in ([{"labour_category_id": self.carp, "nmr_ot_hours": 4}], [{"labour_category_id": self.carp, "nmr_full": 1, "nmr_ot_hours": 17}]):
+            with self.assertRaises(RuleError):
+                self.entry(lines=lines, nmr_purpose="x")
+        for bad in (day() + "T10:00:00", day() + "xyz"):
+            with self.assertRaises(RuleError):
+                self.entry(day=bad)
+
+    def test_a_provisional_entry_becomes_the_work_order_entry_instead_of_a_second_count(self):
+        v2 = vendors.create_vendor(self.as_("qs"), {"name": "Raju", "mobile": "9848000102"})["id"]
+        wh = masters.add_work_head(self.as_("qs"), "cif", {"name": "Masonry"})["id"]
+        self.sub = masters.add_sub_head(self.as_("qs"), wh, {"name": "Brick work", "unit": "cu m", "boq_quantity": 500})["sub_heads"][0]["id"]
+        p = att.save_provisional(self.as_("se1"), {"site_id": "cif", "day": day(), "vendor_id": v2, "work_head_id": wh, "lines": [{"labour_category_id": self.helper, "prw_full": 3}]})
+        other = self.order(v2, wh, ["se1"])
+        e = self.entry(wo_id=other, lines=[{"labour_category_id": self.helper, "prw_full": 5}])
+        self.assertEqual((e["id"], e["provisional"], e["man_days"]), (p["id"], False, 5.0))
+        v = dlr.day_view(self.as_("pm"), "cif", day())
+        self.assertEqual(([r["vendor"] for r in v["rows"]], v["provisional_rows"], v["totals"]["man_days"]), (["Raju"], [], 5.0))
+
+    def test_a_closed_project_is_read_only_everywhere(self):
+        e = self.approved(on=-1)
+        r = dlr.request_revision(self.as_("se1"), {"entry_id": e["id"], "reason": "recount", "activity_note": "Block A", "lines": [{"labour_category_id": self.carp, "prw_full": 6}]})
+        v2 = vendors.create_vendor(self.as_("qs"), {"name": "Raju", "mobile": "9848000102"})["id"]
+        wh = masters.add_work_head(self.as_("qs"), "cif", {"name": "Masonry"})["id"]
+        p = att.save_provisional(self.as_("se1"), {"site_id": "cif", "day": day(), "vendor_id": v2, "work_head_id": wh, "lines": [{"labour_category_id": self.helper, "prw_full": 3}]})
+        team.set_limit(self.as_("admin"), {"member_id": "pm", "wo_limit": 1000})
+        team.set_limit(self.as_("admin"), {"member_id": "ops", "wo_limit": 1000000})
+        d = wo.create_draft(self.as_("qs"), {"site_id": "cif", "work_head_id": self.wh, "vendor_id": v2, "wo_date": day(), "start_date": day(), "validity_months": 6, "expected_strength": 5,
+                                             "weekly_advance_per_person": 1500, "sd_pct": 5, "in_charge_id": "pm", "items": [{"basis": "prw", "sub_head_id": self.sub, "quantity": 10, "rate": 300}]})
+        waiting = wo.submit(self.as_("pm"), d["id"])
+        team.update_project(self.as_("admin"), "cif", {"status": "closed"})
+        pm, ops = self.as_("pm"), self.as_("ops")
+        for call in (lambda: wo.approve(ops, waiting["id"]), lambda: wo.send_back(ops, waiting["id"], "x"), lambda: wo.take_over(self.as_("md"), waiting["id"], "x"),
+                     lambda: wo.cancel(pm, waiting["id"], "x"), lambda: wo.set_engineers(pm, self.wo, {"member_ids": []}), lambda: dlr.decide_revision(pm, r["id"], True),
+                     lambda: att.delete_provisional(self.as_("se1"), p["id"]), lambda: att.mark_absent(pm, "cif", day(), {"member_id": "se1"}), lambda: att.attach_provisional(pm, self.wo)):
+            with self.assertRaises(RuleError):
+                call()
+        team.update_project(self.as_("admin"), "cif", {"status": "on_hold"})
+        with self.assertRaises(RuleError):
+            wo.approve(ops, waiting["id"])                                # nothing new is approved on a project on hold
+        self.assertEqual(team.get_project(self.as_("admin"), "cif")["status"], "on_hold")
+
+    def test_approval_is_refused_for_a_blocked_vendor_and_the_print_names_no_approver_until_approved(self):
+        from pypdf import PdfReader
+        from app.labour import pdf as lpdf
+        team.set_limit(self.as_("admin"), {"member_id": "pm", "wo_limit": 1000})
+        team.set_limit(self.as_("admin"), {"member_id": "ops", "wo_limit": 1000000})
+        team.set_global_role(self.as_("admin"), {"member_id": "acc", "role": "accounts", "on": True})
+        v2 = vendors.create_vendor(self.as_("qs"), {"name": "Raju", "mobile": "9848000102"})["id"]
+        d = wo.create_draft(self.as_("qs"), {"site_id": "cif", "work_head_id": self.wh, "vendor_id": v2, "wo_date": day(), "start_date": day(), "validity_months": 6, "expected_strength": 5,
+                                             "weekly_advance_per_person": 1500, "sd_pct": 5, "in_charge_id": "pm", "items": [{"basis": "prw", "sub_head_id": self.sub, "quantity": 10, "rate": 300}]})
+        w = wo.submit(self.as_("pm"), d["id"])
+        wo.send_back(self.as_("ops"), w["id"], "check the rate")
+        wo.submit(self.as_("pm"), w["id"])
+        text = "\n".join(p.extract_text() for p in PdfReader(io.BytesIO(lpdf.work_order_pdf(self.as_("pm"), w["id"])[0])).pages)
+        self.assertIn("Not approved yet", text)
+        vendors.update_vendor(self.as_("acc"), v2, {"status": "blocked"})
+        with self.assertRaises(RuleError):
+            wo.approve(self.as_("ops"), w["id"])
+        for outsider in ("out", "se2"):
+            with self.assertRaises(NotFound):
+                wo.approve(self.as_(outsider), w["id"])                   # not "not waiting on you": it does not exist for them
+
+    def test_a_site_engineer_gets_no_money_in_words_either(self):
+        d = wo.get_work_order(self.as_("se1"), self.wo)
+        self.assertTrue(d["history"])
+        self.assertEqual(([h["remarks"] for h in d["history"] if h["remarks"]], d["terms"], d["last_remarks"]), ([], None, None))
+        self.assertNotIn("Rs.", str(d))
+        self.assertEqual([x["key"] for x in masters.settings(self.as_("se1"))["settings"] if x["kind"] == "percent"], [])
+        self.assertIn("Rs.", str(wo.get_work_order(self.as_("pm"), self.wo)["history"]))
+
+    def test_someone_taken_off_the_project_loses_its_work_orders_and_his_assignments(self):
+        team.set_team_member(self.as_("admin"), "cif", {"member_id": "pm", "role": ""})
+        with self.assertRaises(NotFound):
+            wo.get_work_order(self.as_("pm"), self.wo)                    # he submitted it, but he is off the project now
+        self.assertEqual(wo.list_work_orders(self.as_("pm"))["work_orders"], [])
+        self.assertTrue(wo.get_work_order(self.as_("md"), self.wo))       # head office still sees it
+        team.set_team_member(self.as_("admin"), "cif", {"member_id": "se1", "role": "qs"})
+        self.assertEqual(wo.get_work_order(self.as_("qs"), self.wo)["engineers"], [])
+        self.assertEqual([u["number"] for u in att.board(self.as_("qs"), "cif", day())["unassigned"]], ["CIF/WO/001"])
+
+    def test_small_things(self):
+        admin = self.as_("admin")
+        team.set_limit(admin, {"member_id": "out", "wo_unlimited": "false", "wo_limit": 500})
+        self.assertFalse(next(p for p in team.people(admin)["people"] if p["member_id"] == "out")["wo_unlimited"])
+        team.update_project(admin, "cif", {"client": "ABC Ltd", "tally_cost_centre": "CIF-CC"})
+        self.assertEqual(team.update_project(admin, "cif", {"status": "active"})["client"], "ABC Ltd")          # a partial save keeps the rest
+        with self.assertRaises(RuleError):
+            masters.save_labour_category(admin, {"active": False}, self.carp)                               # on an active work order
+        with self.assertRaises(RuleError):
+            masters.update_settings(admin, {"dlr_entry_due": "\u00b2\u00b2:\u00b2\u00b2"})
+        with self.assertRaises(RuleError):
+            masters.update_sub_head(self.as_("qs"), self.sub, {"unit": "kg"})                                # already on a work order
+        with self.assertRaises(RuleError):
+            wo.set_engineers(self.as_("pm"), self.wo, {})                                                    # a missing list is not "nobody"
+        with self.assertRaises(RuleError):
+            att.mark_absent(self.as_("pm"), "cif", day(5), {"member_id": "se1"})
+        self.assertEqual(att.set_no_work(self.as_("pm"), "cif", day(-10), {"reason": "holiday"})["shown_status"], "no_work")   # an old missing day can be closed
+        v2 = vendors.create_vendor(self.as_("qs"), {"name": "Raju", "mobile": "9848000102"})["id"]
+        with self.assertRaises(RuleError):
+            vendors.update_vendor(self.as_("qs"), v2, {"name": "Mandal", "mobile": "9848000101"})              # a copy of another vendor
+        with self.assertRaises(RuleError):
+            wo.create_draft(self.as_("qs"), {"site_id": "cif", "work_head_id": self.wh, "vendor_id": v2, "items": [{"basis": "prw", "sub_head_id": self.sub, "quantity": 99999999, "rate": 99999999}]})
 
 
 class Register(Case):

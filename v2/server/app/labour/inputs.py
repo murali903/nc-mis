@@ -36,7 +36,13 @@ def date(v, label: str) -> str | None:
         return None
     if not isinstance(v, str):
         raise RuleError("%s is not a valid date" % label)
-    return parse_date(v, label).isoformat()
+    v = v.strip()
+    if len(v) != 10 or not v.isascii():
+        raise RuleError("%s is not a valid date" % label)
+    try:
+        return parse_date(v, label).isoformat()
+    except RuleError:
+        raise RuleError("%s is not a valid date" % label)
 
 
 def _number(v, label: str) -> Decimal:
@@ -94,7 +100,9 @@ def choice(v, options, label: str) -> str:
 
 def flag(v) -> bool:
     """A tick box. Only a real true counts."""
-    return v is True or v == 1 or v == "1" or v == "true"
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on")
+    return v is True or (isinstance(v, int) and not isinstance(v, bool) and v == 1)
 
 
 def ident(v, label: str) -> str:

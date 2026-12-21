@@ -165,7 +165,7 @@ def monthly_xlsx(ctx: Ctx, site_id, month) -> tuple[bytes, str]:
     bold = Font(bold=True)
     used = set()
     for (vendor, head, number), sh in sorted(sheets.items()):
-        title = "".join(ch for ch in ("%s %s" % (vendor, number.replace("/", "-"))) if ch not in '[]:*?/\\')[:31] or "Vendor"
+        title = "".join(ch for ch in ("%s %s" % (number.replace("/", "-"), vendor)) if ch not in '[]:*?/\\')[:31] or "Vendor"          # the number first: Excel cuts a sheet name at 31 characters
         while title in used:
             title = title[:28] + "-%d" % (len(used) + 1)
         used.add(title)

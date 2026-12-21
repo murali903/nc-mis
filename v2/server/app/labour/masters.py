@@ -194,6 +194,11 @@ def update_sub_head(ctx: Ctx, sub_head_id: str, data: dict) -> dict:
     wh = _editable_work_head(ctx, cur["work_head_id"])
     f = _sub_head_fields({k: data.get(k, cur[k]) for k in ("name", "unit", "boq_quantity", "specification")})
     active = inputs.flag(data["active"]) if "active" in data else bool(cur["active"])
+    if f["unit"] != cur["unit"]:
+        used = db.row(ctx.conn, """SELECT w.number FROM lb_wo_items i JOIN lb_wo_revisions r ON r.id=i.revision_id JOIN lb_work_orders w ON w.id=r.wo_id
+                                   WHERE i.sub_head_id=? AND w.number IS NOT NULL LIMIT 1""", (cur["id"],))
+        if used:
+            raise RuleError("The unit cannot change: this sub-head is already on work order %s. Add a new sub-head instead." % used["number"])
     if db.row(ctx.conn, "SELECT 1 FROM lb_sub_heads WHERE work_head_id=? AND lower(name)=lower(?) AND id<>?", (wh["id"], f["name"], cur["id"])):
         raise RuleError("%s already has a sub-head called %s" % (wh["name"], f["name"]))
     ctx.conn.execute("UPDATE lb_sub_heads SET name=?, unit=?, boq_quantity=?, specification=?, active=?, updated_at=? WHERE id=?",
@@ -263,6 +268,11 @@ def save_labour_category(ctx: Ctx, data: dict, category_id: str | None = None) -
     name = inputs.text(data.get("name", cur["name"] if cur else None), "Name", 80, required=True)
     skill = inputs.choice(data.get("skill_level", cur["skill_level"] if cur else None), SKILL_LEVELS, "skill level")
     active = inputs.flag(data["active"]) if "active" in data else (bool(cur["active"]) if cur else True)
+    if cur and cur["active"] and not active:
+        used = db.rows(ctx.conn, """SELECT DISTINCT w.number FROM lb_wo_items i JOIN lb_work_orders w ON w.current_revision_id=i.revision_id
+                                    WHERE i.labour_category_id=? AND w.status IN ('active', 'pending_approval') ORDER BY w.number""", (cur["id"],))
+        if used:
+            raise RuleError("%s is on work order%s %s, so it cannot be taken out of use yet" % (cur["name"], "" if len(used) == 1 else "s", ", ".join(u["number"] or "draft" for u in used[:5])))
     if db.row(ctx.conn, "SELECT 1 FROM lb_labour_categories WHERE company_id=? AND lower(name)=lower(?) AND id<>?", (ctx.company_id, name, cur["id"] if cur else "")):
         raise RuleError("There is already a labour category called %s" % name)
     if cur:
@@ -291,8 +301,9 @@ def settings(ctx: Ctx) -> dict:
     a = acc.load(ctx)
     if not a.any:
         raise Forbidden("You have no role in the labour module. Ask the administrator.")
+    money = a.sees_money()            # a Site Engineer is not sent the security deposit or billing tolerance
     return {"settings": [{"key": k, "label": label, "value": setting(ctx, ctx.company_id, k), "default": default, "kind": kind}
-                         for k, (label, default, kind) in SETTINGS.items()],
+                         for k, (label, default, kind) in SETTINGS.items() if money or kind != "percent"],
             "weekdays": list(WEEKDAYS), "can_edit": a.can(scope.SETUP)}
 
 
@@ -320,7 +331,7 @@ def _setting_value(key: str, v) -> str:
 
 def _is_time(s: str) -> bool:
     parts = s.split(":")
-    return len(parts) == 2 and all(p.isdigit() and len(p) == 2 for p in parts) and int(parts[0]) < 24 and int(parts[1]) < 60
+    return s.isascii() and len(parts) == 2 and all(p.isdigit() and len(p) == 2 for p in parts) and int(parts[0]) < 24 and int(parts[1]) < 60
 
 
 def update_settings(ctx: Ctx, data: dict) -> dict:

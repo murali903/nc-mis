@@ -39,6 +39,11 @@ def _can_confirm(ctx: Ctx, engineer_id: str) -> bool:
     return ctx.id in above(ctx, engineer_id)
 
 
+def _is_confirmer(ctx: Ctx, engineer_id: str) -> bool:
+    """True for the engineer's own boss: the nearest active person above him."""
+    return above(ctx, engineer_id)[:1] == [ctx.id]
+
+
 def _entries(ctx: Ctx, day_id: str) -> list[dict]:
     return db.rows(ctx.conn, "SELECT * FROM lb_attendance_entries WHERE day_id=? ORDER BY created_at", (day_id,))
 
@@ -61,8 +66,11 @@ def _missing(ctx: Ctx, site_id: str, day: dt.date, entries: list[dict]) -> list[
 
 
 # ------------------------------------------------------------------ confirming and locking
-def confirm(ctx: Ctx, site_id, day) -> dict:
-    """Confirms every entry of the day that is this person's to confirm. The day locks when all are in."""
+def confirm(ctx: Ctx, site_id, day, data: dict | None = None) -> dict:
+    """Confirms the entries of this person's own engineers. The day locks when every entry is confirmed.
+
+    Someone further up the line confirms other bosses' entries only by asking to (`take_over`), and that boss is told."""
+    take_over = inputs.flag((data or {}).get("take_over")) if isinstance(data, dict) else False
     a = acc.load(ctx)
     site = att._site(ctx, site_id)
     d = att.parse_day(day)
@@ -75,18 +83,22 @@ def confirm(ctx: Ctx, site_id, day) -> dict:
         raise RuleError("Nothing has been entered for this date, so there is nothing to confirm")
     if row["status"] == ds.APPROVED:
         raise RuleError("This day is already approved")
-    mine = [e for e in entries if not e["confirmed_at"] and _can_confirm(ctx, e["engineer_id"])]
+    mine_to = _can_confirm if take_over else _is_confirmer
+    mine = [e for e in entries if not e["confirmed_at"] and mine_to(ctx, e["engineer_id"])]
     if not mine:
         raise Forbidden("No entry of this day is waiting for you. Each entry is confirmed by the site engineer's own manager.")
     gaps = _missing(ctx, site["id"], d, entries)
-    my_gaps = [g for g in gaps if _can_confirm(ctx, g["engineer_id"])]
+    my_gaps = [g for g in gaps if mine_to(ctx, g["engineer_id"])]
     if my_gaps:
         raise RuleError("Not filled yet: %s. Every vendor needs a count or a \"No labour today\" mark before the day is confirmed."
                         % "; ".join("%s (%s)" % (g["vendor"], g["engineer_name"]) for g in my_gaps[:8]))
     now = core.now()
     for e in mine:
         ctx.conn.execute("UPDATE lb_attendance_entries SET confirmed_by=?, confirmed_at=? WHERE id=?", (ctx.id, now, e["id"]))
-    core.emit(ctx, "labour.entries.confirmed", "lb_day", row["id"], ctx.id, ctx.company_id, site_id=site["id"], day=d.isoformat(), entries=[e["id"] for e in mine])
+    core.emit(ctx, "labour.entries.confirmed", "lb_day", row["id"], ctx.id, ctx.company_id, site_id=site["id"], day=d.isoformat(), entries=[e["id"] for e in mine], take_over=take_over)
+    stepped_over = {above(ctx, e["engineer_id"])[0] for e in mine if not _is_confirmer(ctx, e["engineer_id"])}
+    core.notify(ctx.conn, stepped_over, "%s confirmed the labour entries of your site engineers for %s on %s" % (ctx.me.name, site["code"], d.isoformat()),
+                "#/labour/dlr/%s/%s" % (site["id"], d.isoformat()), skip=ctx.id)
     left = [e for e in entries if not e["confirmed_at"] and e not in mine]
     if not left and not gaps:
         ctx.conn.execute("UPDATE lb_attendance_days SET status='approved', approved_at=?, updated_at=? WHERE id=?", (now, now, row["id"]))
@@ -109,7 +121,7 @@ def unconfirm(ctx: Ctx, site_id, day) -> dict:
     _may_view(ctx, a, site["id"], entries)
     if row and row["status"] == ds.APPROVED:
         raise RuleError("This day is approved and locked. A change now needs a revision.")
-    mine = [e for e in entries if e["confirmed_at"] and _can_confirm(ctx, e["engineer_id"])]
+    mine = [e for e in entries if e["confirmed_at"] and e["confirmed_by"] == ctx.id]
     if not mine:
         raise RuleError("There is no confirmation of yours to take back on this date")
     for e in mine:
@@ -149,10 +161,13 @@ def request_revision(ctx: Ctx, data: dict) -> dict:
     reason = inputs.text(data.get("reason"), "Reason for the revision", 300, required=True)
     no_labour = inputs.flag(data.get("no_labour"))
     nmr_ok, ot_ok = att.allowed_categories(ctx, e["wo_id"])
-    lines = [] if no_labour else att._clean_lines(ctx, data.get("lines"), nmr_ok, ot_ok)
+    lines = [] if no_labour else att._clean_lines(ctx, data.get("lines"), nmr_ok, ot_ok, has_order=bool(e["wo_id"]))
     if not no_labour and not lines:
         raise RuleError('Enter at least one worker, or mark "No labour today"')
-    note = inputs.text(data.get("activity_note"), "Work location / activity", 300)
+    note = inputs.text(data["activity_note"] if "activity_note" in data else e["activity_note"], "Work location / activity", 300)
+    shared = e["wo_id"] and db.row(ctx.conn, "SELECT COUNT(*) n FROM lb_wo_engineers WHERE wo_id=? AND removed_at IS NULL", (e["wo_id"],))["n"] > 1
+    if shared and not no_labour and not note:
+        raise RuleError("Work location / activity is required: more than one engineer enters for this vendor")
     any_nmr = any(ln["nmr_full"] or ln["nmr_half"] or ln["nmr_ot_hours"] > 0 for ln in lines)
     purpose = inputs.text(data.get("nmr_purpose"), "What the daily-wage workers were used for", 300) if any_nmr else None
     if any_nmr and not purpose:
@@ -194,10 +209,15 @@ def decide_revision(ctx: Ctx, revision_id, approve: bool, remarks=None) -> dict:
         raise NotFound("Revision not found")
     e = _entry_with_day(ctx, r["entry_id"])
     if not _can_confirm(ctx, e["engineer_id"]):
+        a = acc.load(ctx)
+        if not (a.any and a.sees_project(r["site_id"])):
+            raise NotFound("Revision not found")                 # someone outside the project learns nothing about it
         raise Forbidden("This revision is decided by %s" % (att._name(ctx, r["decider_id"]) or "the site engineer's manager"))
+    if team.project_status(att._site(ctx, r["site_id"])) == "closed":
+        raise RuleError("This project is closed, so nothing on it can be changed")
     if r["status"] != "pending":
         raise RuleError("This revision has already been decided")
-    remarks = inputs.text(remarks, "Remarks", 300, required=not approve)
+    remarks = inputs.text(remarks, "A comment saying why it is returned" if not approve else "Remarks", 300, required=not approve)
     now = core.now()
     if approve:
         if e["locked_by_list_id"] or e["locked_by_bill_id"]:
@@ -213,8 +233,12 @@ def decide_revision(ctx: Ctx, revision_id, approve: bool, remarks=None) -> dict:
     core.emit(ctx, "labour.revision.approved" if approve else "labour.revision.returned", "lb_day", r["day_id"], ctx.id, ctx.company_id,
               site_id=r["site_id"], day=r["day"], revision=r["id"], revision_no=r["revision_no"], remarks=remarks)
     site = att._site(ctx, r["site_id"])
+    reads_dlr = acc.for_member(ctx, r["entered_by"]).can(scope.DLR_VIEW, r["site_id"])          # a Site Engineer reads the outcome on his entry screen
     core.notify(ctx.conn, [r["entered_by"]], "Your revision of the labour report for %s on %s was %s" % (site["code"], r["day"], "approved" if approve else "returned: " + remarks),
-                "#/labour/dlr/%s/%s" % (r["site_id"], r["day"]), skip=ctx.id)
+                "#/labour/%s/%s/%s" % ("dlr" if reads_dlr else "entry", r["site_id"], r["day"]), skip=ctx.id)
+    if not _is_confirmer(ctx, e["engineer_id"]):
+        core.notify(ctx.conn, above(ctx, e["engineer_id"])[:1], "%s %s a revision of the labour report for %s on %s" % (ctx.me.name, "approved" if approve else "returned", site["code"], r["day"]),
+                    "#/labour/dlr/%s/%s" % (r["site_id"], r["day"]), skip=ctx.id)
     return day_view(ctx, r["site_id"], r["day"])
 
 
@@ -296,14 +320,18 @@ def day_view(ctx: Ctx, site_id, day) -> dict:
     _may_view(ctx, a, site["id"], entries)
     out = report(ctx, site, d)
     open_day = bool(row) and row["status"] == ds.OPEN
-    mine = [e for e in entries if _can_confirm(ctx, e["engineer_id"])]
-    my_gaps = [g for g in out["missing"] if _can_confirm(ctx, g["engineer_id"])]
+    mine = [e for e in entries if _is_confirmer(ctx, e["engineer_id"])]
+    others = [e for e in entries if _can_confirm(ctx, e["engineer_id"]) and not _is_confirmer(ctx, e["engineer_id"]) and not e["confirmed_at"]]
+    my_gaps = [g for g in out["missing"] if _is_confirmer(ctx, g["engineer_id"])]
     on_behalf = a.any and a.can(scope.ENTRY_ON_BEHALF, site["id"])
     pending = bool(row) and _pending(ctx, row["id"]) is not None
     can_revise = bool(row) and row["status"] == ds.APPROVED and not pending and row["revision_no"] < ds.MAX_REVISIONS and not row["locked_by_list_id"]
     out["can"] = {"confirm": len([e for e in mine if not e["confirmed_at"]]) if open_day else 0,
                   "confirm_blocked": ("Not filled yet: " + "; ".join("%s (%s)" % (g["vendor"], g["engineer_name"]) for g in my_gaps[:8])) if my_gaps else None,
-                  "unconfirm": len([e for e in mine if e["confirmed_at"]]) if open_day else 0,
+                  "take_over": len(others) if open_day else 0,
+                  "take_over_for": sorted({att._name(ctx, above(ctx, e["engineer_id"])[0]) for e in others}) if open_day else [],
+                  "take_over_blocked": bool([g for g in out["missing"] if _can_confirm(ctx, g["engineer_id"])]) if open_day else False,
+                  "unconfirm": len([e for e in entries if e["confirmed_at"] and e["confirmed_by"] == ctx.id]) if open_day else 0,
                   "revise": can_revise and on_behalf, "fill": on_behalf and open_day, "documents": a.any and a.can(scope.DLR_VIEW, site["id"])}
     for g in out["rows"] + out["provisional_rows"]:
         for o in g["entries"]:

@@ -145,6 +145,9 @@ def update_vendor(ctx: Ctx, vendor_id: str, data: dict) -> dict:
     new = dict(cur)
     if wants_general:
         new.update(_general(ctx, data, cur))
+        dup = db.row(ctx.conn, "SELECT code FROM lb_vendors WHERE company_id=? AND lower(name)=lower(?) AND mobile=? AND id<>?", (ctx.company_id, new["name"], new["mobile"], cur["id"]))
+        if dup:
+            raise RuleError("A vendor with this name and mobile is already in the list as %s" % dup["code"])
     if wants_accounts:
         new.update(_accounts(ctx, data, cur))
     if new["status"] == "active" and missing_for_active(new):
@@ -186,12 +189,12 @@ def _accounts(ctx: Ctx, data: dict, cur: dict) -> dict:
         out["gstin"], out["gst_rate"] = None, None
     elif out["gstin"] and out["pan"] and out["gstin"][2:12] != out["pan"]:
         raise RuleError("The GSTIN does not contain this vendor's PAN")
-    for col, label, value in (("pan", "PAN", out["pan"]), ("tally_ledger_name", "Tally ledger name", out["tally_ledger_name"])):
+    squash = lambda v: " ".join(str(v).split()).lower()            # Tally names are matched ignoring case and extra spaces
+    for col, label, value in (("pan", "PAN", out["pan"]), ("gstin", "GSTIN", out["gstin"]), ("tally_ledger_name", "Tally ledger name", out["tally_ledger_name"])):
         if value:
-            match = "lower(%s)=lower(?)" % col
-            other = db.row(ctx.conn, "SELECT code, name FROM lb_vendors WHERE company_id=? AND %s AND id<>?" % match, (ctx.company_id, value, cur["id"]))
-            if other:
-                raise RuleError("%s %s is already on vendor %s (%s)" % (label, value, other["name"], other["code"]))
+            for other in db.rows(ctx.conn, "SELECT code, name, %s v FROM lb_vendors WHERE company_id=? AND %s IS NOT NULL AND id<>?" % (col, col), (ctx.company_id, cur["id"])):
+                if squash(other["v"]) == squash(value):
+                    raise RuleError("%s %s is already on vendor %s (%s)" % (label, value, other["name"], other["code"]))
     return out
 
 

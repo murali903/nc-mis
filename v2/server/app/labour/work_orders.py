@@ -26,6 +26,9 @@ ENTITY = "lb_wo"
 MAX_ITEMS = 100
 
 
+MAX_VALUE = Decimal("9999999999.99")          # Rs. 999 crore: beyond this the amount in words cannot be printed
+
+
 # ------------------------------------------------------------------ loading
 def _wo(ctx: Ctx, wo_id) -> dict:
     wo = db.row(ctx.conn, "SELECT * FROM lb_work_orders WHERE id=? AND company_id=?", (wo_id if isinstance(wo_id, str) else "", ctx.company_id))
@@ -72,13 +75,32 @@ def _table_exists(conn, table: str) -> bool:
 
 # ------------------------------------------------------------------ who may see and do what
 def _may_view(ctx: Ctx, a: scope.Access, wo: dict) -> bool:
-    if wo["waiting_on"] == ctx.id or ctx.id in core.json_list(wo["involved"]):
+    if wo["waiting_on"] == ctx.id or (ctx.id in core.json_list(wo["involved"]) and _is_above_the_raiser(ctx, wo)):
         return True                                       # an approver up the line need not be on the project
     if not a.sees_project(wo["site_id"]):
         return False
     if a.roles_on(wo["site_id"]) == frozenset({scope.SITE_ENGINEER}):
         return wo["status"] == ws.ACTIVE and ctx.id in _engineers(ctx, wo["id"])
     return a.can(scope.WO_VIEW, wo["site_id"])
+
+
+def _is_above_the_raiser(ctx: Ctx, wo: dict) -> bool:
+    """True for someone up the reporting line of whoever submitted the work order: the people who decide it.
+    Having once worked on a work order does not keep it open to someone later taken off the project."""
+    from ..domain.hierarchy import chain_above
+    try:
+        return ctx.id in [x.id for x in chain_above(wo["submitted_by"] or wo["created_by"], ctx.members)]
+    except RuleError:
+        return False
+
+
+def _open_for_decisions(ctx: Ctx, wo: dict, approving: bool = False) -> None:
+    """A closed project is read-only; a project on hold takes no new work orders, so none is approved on it either."""
+    status = team.project_status(db.row(ctx.conn, "SELECT * FROM sites WHERE id=?", (wo["site_id"],)))
+    if status == "closed":
+        raise RuleError("This project is closed, so nothing on it can be changed")
+    if approving and status != "active":
+        raise RuleError("This project is on hold, so no work order can be approved on it")
 
 
 def _actions(ctx: Ctx, a: scope.Access, wo: dict, value: Decimal, lim: routing.Limits) -> list[str]:
@@ -188,6 +210,11 @@ def _detail(ctx: Ctx, a: scope.Access, wo: dict) -> dict:
         out["provisional_entries"] = attendance.provisional_count(ctx, wo)
         if out["provisional_entries"] and a.can(scope.WO_SUBMIT, wo["site_id"]):
             out["actions"].append("attach_provisional")
+    if a.any and not a.sees_money(wo["site_id"]):
+        # free text may quote a value or a rate, so a Site Engineer gets the steps without the words
+        out["history"] = [dict(hh, remarks=None) for hh in out["history"]]
+        out["terms"] = out["last_remarks"] = None
+        out["warnings"] = []
     return acc.shaped(a, out, wo["site_id"]) if a.any else out
 
 
@@ -213,7 +240,15 @@ def _warnings(ctx: Ctx, wo: dict, items: list[dict]) -> list[str]:
         boq = Decimal(str(sub["boq_quantity"]))
         if ordered > boq:
             out.append("%s: %s %s ordered across work orders, against a BOQ quantity of %s" % (sub["name"], _q(ordered), sub["unit"], _q(boq)))
+    same = db.rows(ctx.conn, """SELECT w.number, r.value FROM lb_work_orders w JOIN lb_wo_revisions r ON r.id=w.current_revision_id
+                                WHERE w.site_id=? AND w.vendor_id=? AND w.work_head_id=? AND w.id<>? AND w.status='active'""", (wo["site_id"], wo["vendor_id"], wo["work_head_id"], wo["id"]))
+    if same:
+        out.append("This vendor already has %s under this work head: %s, Rs. %s in all with this one" % (
+            "an active work order" if len(same) == 1 else "%d active work orders" % len(same), ", ".join(x["number"] for x in same),
+            core.inr(sum(Decimal(str(x["value"])) for x in same) + ws.total(items))))
     v = db.row(ctx.conn, "SELECT status FROM lb_vendors WHERE id=?", (wo["vendor_id"],))
+    if v["status"] == "blocked":
+        out.append("This vendor has been blocked by Accounts")
     if v["status"] == "incomplete":
         out.append("This vendor's tax and Tally details are not complete yet")
     return out
@@ -295,7 +330,10 @@ def _write_items(ctx: Ctx, revision_id: str, items: list[dict]) -> Decimal:
     for n, i in enumerate(items, 1):
         ctx.conn.execute("INSERT INTO lb_wo_items(id, revision_id, line_no, basis, sub_head_id, labour_category_id, unit, quantity, rate) VALUES (?,?,?,?,?,?,?,?,?)",
                          (db.new_id(), revision_id, n, i["basis"], i["sub_head_id"], i["labour_category_id"], i["unit"], inputs.db_num(i["quantity"]), inputs.db_num(i["rate"])))
-    return ws.total(items)
+    value = ws.total(items)
+    if value > MAX_VALUE:
+        raise RuleError("The work order value is too large. Check the quantities and rates.")
+    return value
 
 
 def _draft_guard(ctx: Ctx, site_id: str) -> scope.Access:
@@ -355,9 +393,13 @@ def update_draft(ctx: Ctx, wo_id: str, data: dict) -> dict:
             items = [i for i in items if i["basis"] != ws.PRW]            # sub-heads belong to the old work head
     ctx.conn.execute("UPDATE lb_work_orders SET work_head_id=?, vendor_id=?, wo_date=?, start_date=?, in_charge_id=?, updated_at=? WHERE id=?",
                      (wo["work_head_id"], wo["vendor_id"], wo["wo_date"], wo["start_date"], wo["in_charge_id"], core.now(), cur["id"]))
-    _save_revision(ctx, cur_rev["id"], wo, rev, items)
+    new_value = _save_revision(ctx, cur_rev["id"], wo, rev, items)
     core.add_involved(ctx.conn, "lb_work_orders", cur["id"], ctx.id)
-    core.log(ctx.conn, ENTITY, cur["id"], ctx.id, "Draft saved")
+    old_value = Decimal(str(cur_rev["value"]))
+    changed = "Value Rs. %s, was Rs. %s" % (core.inr(new_value), core.inr(old_value)) if new_value != old_value else None
+    core.log(ctx.conn, ENTITY, cur["id"], ctx.id, "Draft saved", changed)
+    core.emit(ctx, "labour.wo.draft_changed", ENTITY, cur["id"], ctx.id, ctx.company_id, number=cur["number"], old={"value": float(old_value), "vendor_id": cur["vendor_id"], "start_date": cur["start_date"]},
+              new={"value": float(new_value), "vendor_id": wo["vendor_id"], "start_date": wo["start_date"]})
     return _detail(ctx, a, _wo(ctx, cur["id"]))
 
 
@@ -421,6 +463,8 @@ def submit(ctx: Ctx, wo_id: str) -> dict:
     items = _items(ctx, rev["id"])
     _complete(ctx, wo, rev, items)
     value = ws.total(items)
+    if ws.expiry_date(dt.date.fromisoformat(wo["start_date"]), rev["validity_months"]) < core.today():
+        raise RuleError("With this start date and validity the work order has already expired. Correct the start date or the validity.")
     r = routing.route(ctx.id, value, ctx.members, limits(ctx))
     number = wo["number"] or _next_number(ctx, wo["site_id"])
     now = core.now()
@@ -468,7 +512,8 @@ def _tell_team(ctx: Ctx, wo: dict, text: str) -> None:
 
 def _pending(ctx: Ctx, wo_id: str) -> tuple[dict, dict, Decimal]:
     wo = _wo(ctx, wo_id)
-    acc.require_installed(ctx.conn)
+    if not (_may_view(ctx, acc.load(ctx), wo) or _is_above_the_raiser(ctx, wo)):
+        raise NotFound("Work order not found")
     ws.check_can_decide(wo["status"])
     rev = _revision(ctx, wo)
     return wo, rev, Decimal(str(rev["value"]))
@@ -477,6 +522,10 @@ def _pending(ctx: Ctx, wo_id: str) -> tuple[dict, dict, Decimal]:
 def approve(ctx: Ctx, wo_id: str, remarks=None) -> dict:
     wo, rev, value = _pending(ctx, wo_id)
     routing.can_decide(ctx.id, wo["waiting_on"], value, limits(ctx))
+    _open_for_decisions(ctx, wo, approving=True)
+    vendor = db.row(ctx.conn, "SELECT name, status FROM lb_vendors WHERE id=?", (wo["vendor_id"],))
+    if vendor["status"] == "blocked":
+        raise RuleError("%s has been blocked by Accounts, so this work order cannot be approved. Return it or ask Accounts." % vendor["name"])
     note = inputs.text(remarks, "Remarks", 1000)
     now = core.now()
     ctx.conn.execute("UPDATE lb_work_orders SET status='active', current_revision_id=?, waiting_on=NULL, decided_by=?, decided_at=?, last_remarks=?, updated_at=? WHERE id=?",
@@ -493,6 +542,7 @@ def send_back(ctx: Ctx, wo_id: str, remarks) -> dict:
     """Returns a work order to draft with a comment, which is compulsory."""
     wo, rev, value = _pending(ctx, wo_id)
     routing.can_decide(ctx.id, wo["waiting_on"], value, limits(ctx))
+    _open_for_decisions(ctx, wo)
     note = inputs.text(remarks, "A comment saying what to change", 1000, required=True)
     now = core.now()
     ctx.conn.execute("UPDATE lb_work_orders SET status='draft', waiting_on=NULL, decided_by=?, decided_at=?, last_remarks=?, updated_at=? WHERE id=?", (ctx.id, now, note, now, wo["id"]))
@@ -508,6 +558,7 @@ def take_over(ctx: Ctx, wo_id: str, remarks) -> dict:
     """Someone above the person it is waiting on takes the decision themselves, saying why."""
     wo, rev, value = _pending(ctx, wo_id)
     routing.can_take_over(ctx.id, wo["waiting_on"], value, ctx.members, limits(ctx))
+    _open_for_decisions(ctx, wo)
     note = inputs.text(remarks, "A reason for taking this over", 1000, required=True)
     was = wo["waiting_on"]
     ctx.conn.execute("UPDATE lb_work_orders SET waiting_on=?, updated_at=? WHERE id=?", (ctx.id, core.now(), wo["id"]))
@@ -524,6 +575,7 @@ def cancel(ctx: Ctx, wo_id: str, remarks) -> dict:
     wo = _wo(ctx, wo_id)
     a = acc.load(ctx)
     acc.need(a, scope.WO_SUBMIT, wo["site_id"], "cancel work orders")
+    _open_for_decisions(ctx, wo)
     ws.check_can_cancel(wo["status"], bool(wo["number"]), has_records(ctx, wo["id"]))
     note = inputs.text(remarks, "A reason for cancelling", 1000, required=True)
     was = wo["waiting_on"]
@@ -543,7 +595,10 @@ def set_engineers(ctx: Ctx, wo_id: str, data: dict) -> dict:
     acc.need(a, scope.WO_ASSIGN, wo["site_id"], "assign site engineers")
     if not ws.can_assign_engineers(wo["status"]):
         raise RuleError("Engineers cannot be changed on a work order that is %s" % ws.STATUS_NAMES[wo["status"]].lower())
-    want = core.ids_in(data.get("member_ids"), "engineers")
+    _open_for_decisions(ctx, wo)
+    if not isinstance(data.get("member_ids"), list):
+        raise RuleError("The engineers were not sent in the expected form. Reload the page and try again.")
+    want = list(dict.fromkeys(core.ids_in(data.get("member_ids"), "engineers")))
     on_project = {r["member_id"] for r in db.rows(ctx.conn, "SELECT member_id FROM lb_project_members WHERE site_id=? AND role='site_engineer' AND active=1", (wo["site_id"],))}
     for m in want:
         if m not in on_project or m not in ctx.members or not ctx.members[m].active:

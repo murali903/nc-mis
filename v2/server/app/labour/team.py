@@ -24,7 +24,7 @@ def project_status(site: dict) -> str:
 
 
 def _site(ctx: Ctx, site_id: str) -> dict:
-    s = db.row(ctx.conn, "SELECT * FROM sites WHERE id=? AND company_id=?", (site_id, ctx.company_id))
+    s = db.row(ctx.conn, "SELECT * FROM sites WHERE id=? AND company_id=?", (site_id if isinstance(site_id, str) else "", ctx.company_id))
     if not s:
         raise NotFound("Project not found")
     return s
@@ -140,9 +140,10 @@ def update_project(ctx: Ctx, site_id: str, data: dict) -> dict:
     """Sets the labour fields of a project. Nothing else on the site is touched."""
     _setup(ctx)
     site = _site(ctx, site_id)
-    new = {"client": inputs.text(data.get("client"), "Client"),
-           "start_date": inputs.date(data.get("start_date"), "Start date"),
-           "tally_cost_centre": inputs.text(data.get("tally_cost_centre"), "Tally cost centre"),
+    keep = lambda k: data[k] if k in data else site.get(k)           # a field that is not sent is left as it is
+    new = {"client": inputs.text(keep("client"), "Client"),
+           "start_date": inputs.date(keep("start_date"), "Start date"),
+           "tally_cost_centre": inputs.text(keep("tally_cost_centre"), "Tally cost centre"),
            "project_status": data.get("status") or project_status(site)}
     if not isinstance(new["project_status"], str) or new["project_status"] not in PROJECT_STATUSES:
         raise RuleError("Choose a status: Active, On hold or Closed")
@@ -173,6 +174,10 @@ def set_team_member(ctx: Ctx, site_id: str, data: dict) -> dict:
     else:
         ctx.conn.execute("INSERT INTO lb_project_members(id, company_id, site_id, member_id, role, active, created_by, created_at, updated_at) VALUES (?,?,?,?,?,1,?,?,?)",
                          (db.new_id(), ctx.company_id, site_id, m.id, role, ctx.id, now, now))
+    if old == scope.SITE_ENGINEER and role != scope.SITE_ENGINEER:
+        # no longer a site engineer here: his work orders go back to "unassigned" instead of waiting on someone who cannot enter
+        ctx.conn.execute("""UPDATE lb_wo_engineers SET removed_at=? WHERE member_id=? AND removed_at IS NULL
+                            AND wo_id IN (SELECT id FROM lb_work_orders WHERE site_id=?)""", (now, m.id, site_id))
     if old != role:
         core.emit(ctx, "labour.team.changed", "lb_project", site_id, ctx.id, ctx.company_id, member=m.id, name=m.name, old=old, new=role)
     return get_project(ctx, site_id)
@@ -185,7 +190,7 @@ def set_global_role(ctx: Ctx, data: dict) -> dict:
     role = data.get("role")
     if not isinstance(role, str) or role not in scope.GLOBAL_ROLES:
         raise RuleError("Choose a head-office role")
-    on = bool(data.get("on"))
+    on = inputs.flag(data.get("on"))
     has = db.row(ctx.conn, "SELECT id FROM lb_global_roles WHERE member_id=? AND role=?", (m.id, role))
     if on and not has:
         ctx.conn.execute("INSERT INTO lb_global_roles(id, company_id, member_id, role, created_by, created_at) VALUES (?,?,?,?,?,?)",
@@ -201,7 +206,7 @@ def set_limit(ctx: Ctx, data: dict) -> dict:
     """Sets how large a work order a person may approve or issue on their own. Empty = none."""
     _setup(ctx)
     m = _active_member(ctx, data.get("member_id"))
-    unlimited = bool(data.get("wo_unlimited"))
+    unlimited = inputs.flag(data.get("wo_unlimited"))
     raw = data.get("wo_limit")
     limit = None
     if not unlimited and raw not in (None, ""):

@@ -51,7 +51,7 @@ class Entry(LabourCase):
         items = [{"basis": "prw", "sub_head_id": sub or self.sub, "quantity": 100, "rate": 300}]
         if nmr:
             items += [{"basis": "nmr", "labour_category_id": self.carp, "quantity": 50, "rate": 900}, {"basis": "nmr_ot", "labour_category_id": self.carp, "quantity": 20, "rate": 150}]
-        d = wo.create_draft(self.as_("qs"), {"site_id": "cif", "work_head_id": self.wh, "vendor_id": vendor, "wo_date": day(), "start_date": day(), "validity_months": 6,
+        d = wo.create_draft(self.as_("qs"), {"site_id": "cif", "work_head_id": self.wh, "vendor_id": vendor, "wo_date": day(-5), "start_date": day(-5), "validity_months": 6,
                                              "expected_strength": 12, "weekly_advance_per_person": 1500, "sd_pct": 5, "in_charge_id": "pm", "items": items})
         return wo.submit(self.as_("pm"), d["id"])["id"]
 
@@ -81,7 +81,9 @@ class Entry(LabourCase):
         self.assertIn("No labour today", str(x.exception))
 
     def test_no_labour_today_is_an_explicit_zero(self):
-        e = self.entry(no_labour=True, lines=[{"labour_category_id": self.carp, "prw_full": 9}])
+        with self.assertRaises(RuleError):
+            self.entry(no_labour=True, lines=[{"labour_category_id": self.carp, "prw_full": 9}])       # one or the other
+        e = self.entry(no_labour=True, lines=[])
         self.assertEqual((e["no_labour"], e["lines"], e["man_days"]), (True, [], 0.0))
 
     def test_daily_wage_workers_only_for_categories_on_the_work_order_and_a_purpose_is_needed(self):
@@ -135,7 +137,7 @@ class Entry(LabourCase):
         b = self.entry("se2", activity_note="Pour 2", lines=[{"labour_category_id": self.carp, "nmr_full": 15}], nmr_purpose="Pour 2 shuttering")
         self.assertEqual((a["man_days_nmr"], b["man_days_nmr"]), (5.0, 15.0))
         self.assertEqual(db.row(self.conn, "SELECT COUNT(*) n FROM lb_attendance_entries")["n"], 2)
-        self.entry("se2", no_labour=True)                               # a "no labour" mark needs no location
+        self.entry("se2", no_labour=True, lines=[])                               # a "no labour" mark needs no location
 
     def test_location_is_optional_with_one_engineer(self):
         self.assertIsNone(self.entry()["activity_note"])

@@ -1,6 +1,6 @@
 // The DLR register: what waits for this person, every project for a date, a project's month, and one day's
 // Daily Labour Report with its confirmation, revisions, PDF and picture for WhatsApp.
-import { h, mount, GET, POST, run, toast, icon, fdate, fdatetime, modal, field, select, section, pageHead, empty, listTable, askRemarks, session } from '../lib.js';
+import { h, mount, GET, POST, run, toast, icon, fdate, fdatetime, modal, field, select, section, pageHead, empty, listTable, askRemarks, confirmBox, session } from '../lib.js';
 import { L } from './state.js';
 
 // index.js imports this file, so the sign-in status is re-read here directly (it feeds the "waiting" count).
@@ -106,6 +106,11 @@ async function dayView({ site, day }) {
     const date = h('input', { type: 'date', value: d.day, max: d.today, onchange: (e) => { if (e.target.value) location.hash = dayHref(site, e.target.value); } });
     const confirm = d.can.confirm ? h('button', { class: 'btn primary', disabled: !!d.can.confirm_blocked, onclick: (e) => act(e.currentTarget, base + '/confirm', {}, 'Confirmed') },
       icon('check', 15), 'Confirm ' + (d.can.confirm === 1 ? 'the entry' : d.can.confirm + ' entries')) : null;
+    const stepIn = d.can.take_over ? h('button', { class: 'btn', disabled: !!d.can.take_over_blocked, title: d.can.take_over_blocked ? 'Some vendors are not filled yet' : '', onclick: async (e) => {
+      const btn = e.currentTarget;
+      if (await confirmBox({ title: 'Confirm in place of ' + d.can.take_over_for.join(' and ') + '?', text: d.can.take_over + (d.can.take_over === 1 ? ' entry is' : ' entries are') + ' waiting for ' + d.can.take_over_for.join(' and ') + '. Your name will be recorded as the confirmer and they will be told.', confirm: 'Confirm in their place' }))
+        act(btn, base + '/confirm', { take_over: true }, 'Confirmed');
+    } }, 'Confirm in place of ' + d.can.take_over_for.join(', ')) : null;
     const takeBack = d.can.unconfirm ? h('button', { class: 'btn', onclick: (e) => act(e.currentTarget, base + '/unconfirm', {}, 'Confirmation taken back') }, 'Take back my confirmation') : null;
     const docs = d.can.documents ? [h('button', { class: 'btn', onclick: (e) => run(e.currentTarget, () => openPdf('/api' + base + '/dlr/pdf')) }, icon('file', 15), 'PDF'),
       h('button', { class: 'btn', onclick: (e) => run(e.currentTarget, () => shareImage(d)) }, icon('download', 15), 'Share as image')] : [];
@@ -139,7 +144,7 @@ async function dayView({ site, day }) {
             : h('span', { class: 'badge warn' }, 'Waiting for ' + (r.decider_name || 'approval')))
           : [h('span', { class: 'badge ' + (r.status === 'approved' ? 'success' : 'neutral') }, r.status === 'approved' ? 'Approved' : 'Returned'),
             h('div', { class: 'muted small' }, (r.decided_by_name || '') + ', ' + fdatetime(r.decided_at)), r.decision_remarks ? h('div', { class: 'small' }, r.decision_remarks) : null]))))))) : null;
-    mount(view, pageHead('Daily labour report', d.project.code + ' · ' + d.project.name, canRegister() ? h('a', { class: 'btn', href: monthHref(site, d.day.slice(0, 7)) }, 'Month') : null, docs, takeBack, confirm),
+    mount(view, pageHead('Daily labour report', d.project.code + ' · ' + d.project.name, canRegister() ? h('a', { class: 'btn', href: monthHref(site, d.day.slice(0, 7)) }, 'Month') : null, docs, takeBack, stepIn, confirm),
       h('div', { class: 'card', style: 'padding:14px 16px;margin-bottom:14px' },
         h('div', { style: 'display:flex;gap:12px;align-items:center;flex-wrap:wrap' }, date, dayBadge(d),
           d.approved_at ? h('span', { class: 'muted small' }, 'Approved ' + fdatetime(d.approved_at)) : null),

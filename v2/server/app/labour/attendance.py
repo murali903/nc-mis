@@ -48,12 +48,15 @@ def day_row(ctx: Ctx, site_id: str, day: dt.date) -> dict | None:
     return db.row(ctx.conn, "SELECT * FROM lb_attendance_days WHERE site_id=? AND day=?", (site_id, day.isoformat()))
 
 
-def _open_day(ctx: Ctx, site: dict, day: dt.date) -> dict:
+NO_WORK_DAYS_BACK = 14         # the same window the "Missing DLR" list looks back over
+
+
+def _open_day(ctx: Ctx, site: dict, day: dt.date, back: int | None = None) -> dict:
     """The day's row, created if this is its first entry. Refuses a closed project and a date that cannot be entered."""
     if team.project_status(site) == "closed":
         raise RuleError("This project is closed, so nothing on it can be changed")
     row = day_row(ctx, site["id"], day)
-    back = int(masters.setting(ctx, ctx.company_id, "backdate_days"))
+    back = int(masters.setting(ctx, ctx.company_id, "backdate_days")) if back is None else back
     ds.check_date(day, core.today(), back, row is not None)
     if row:
         return row
@@ -76,16 +79,17 @@ def active_work_orders(ctx: Ctx, site_id: str, on: dt.date | None = None) -> lis
     """Active work orders of a project (expired ones included: attendance continues on them), with what entry needs to know.
 
     With `on`, only those that had started by that date: an older day is not held up by a newer work order."""
-    rows = db.rows(ctx.conn, """SELECT w.id, w.number, w.vendor_id, w.work_head_id, w.current_revision_id, v.name vendor, n.name work_head, r.expected_strength
+    rows = db.rows(ctx.conn, """SELECT w.id, w.number, w.vendor_id, w.work_head_id, w.current_revision_id, w.start_date, v.name vendor, n.name work_head, r.expected_strength
                                 FROM lb_work_orders w JOIN lb_vendors v ON v.id=w.vendor_id JOIN lb_work_heads h ON h.id=w.work_head_id
                                 JOIN lb_work_head_names n ON n.id=h.name_id JOIN lb_wo_revisions r ON r.id=w.current_revision_id
                                 WHERE w.site_id=? AND w.company_id=? AND w.status='active' ORDER BY lower(v.name), w.number""", (site_id, ctx.company_id))
+    on_team = {r["member_id"] for r in db.rows(ctx.conn, "SELECT member_id FROM lb_project_members WHERE site_id=? AND role='site_engineer' AND active=1", (site_id,))}
     for w in rows:
         items = db.rows(ctx.conn, "SELECT basis, labour_category_id FROM lb_wo_items WHERE revision_id=? AND basis<>'prw'", (w["current_revision_id"],))
         w["nmr_categories"] = [i["labour_category_id"] for i in items if i["basis"] == ws.NMR]
         w["ot_categories"] = [i["labour_category_id"] for i in items if i["basis"] == ws.NMR_OT]
         w["engineers"] = [r["member_id"] for r in db.rows(ctx.conn, "SELECT member_id FROM lb_wo_engineers WHERE wo_id=? AND removed_at IS NULL ORDER BY assigned_at", (w["id"],))
-                          if r["member_id"] in ctx.members and ctx.members[r["member_id"]].active]
+                          if r["member_id"] in ctx.members and ctx.members[r["member_id"]].active and r["member_id"] in on_team]
         w["needs_activity_note"] = len(w["engineers"]) > 1
         del w["current_revision_id"]
     if on is not None:
@@ -134,7 +138,10 @@ def _who(ctx: Ctx, a: scope.Access, site_id: str, engineer_id, assigned: list[st
 
 
 # ------------------------------------------------------------------ lines
-def _clean_lines(ctx: Ctx, raw, nmr_ok: set, ot_ok: set) -> list[dict]:
+MAX_OT_PER_WORKER = 16          # hours of overtime one daily-wage worker can be given in a day
+
+
+def _clean_lines(ctx: Ctx, raw, nmr_ok: set, ot_ok: set, has_order: bool = True) -> list[dict]:
     rows = core.rows_in(raw, "labour lines", MAX_LINES)
     cats = {c["id"]: c for c in db.rows(ctx.conn, "SELECT id, name, active FROM lb_labour_categories WHERE company_id=?", (ctx.company_id,))}
     out, seen = [], set()
@@ -157,10 +164,17 @@ def _clean_lines(ctx: Ctx, raw, nmr_ok: set, ot_ok: set) -> list[dict]:
         seen.add(cid)
         if not cats[cid]["active"]:
             raise RuleError("%s is no longer in use" % name)
+        if not has_order and (line["nmr_full"] or line["nmr_half"] or line["nmr_ot_hours"] > 0):
+            raise RuleError("Daily-wage workers and overtime cannot be recorded for a vendor with no work order yet")
         if (line["nmr_full"] or line["nmr_half"]) and cid not in nmr_ok:
             raise RuleError("%s cannot be recorded on daily wages: the work order has no manpower item for it" % name)
         if line["nmr_ot_hours"] > 0 and cid not in ot_ok:
             raise RuleError("%s overtime cannot be recorded: the work order has no overtime item for it" % name)
+        workers = line["nmr_full"] + line["nmr_half"]
+        if line["nmr_ot_hours"] > 0 and not workers:
+            raise RuleError("%s overtime needs the daily-wage workers who did it: enter their count as well" % name)
+        if line["nmr_ot_hours"] > MAX_OT_PER_WORKER * workers:
+            raise RuleError("%s overtime is more than %d hours a worker. Check the hours." % (name, MAX_OT_PER_WORKER))
         out.append(line)
     return out
 
@@ -204,11 +218,26 @@ def save_entry(ctx: Ctx, data: dict) -> dict:
     if not wo:
         acc.need(a, scope.ENTRY_ENTER, site["id"], "enter daily labour")
         raise RuleError("Labour can be entered only against an active work order of this project")
-    engineer, behalf = _who(ctx, a, site["id"], data.get("engineer_id"), wo["engineers"])
+    was = day_row(ctx, site["id"], day)
+    target = data.get("engineer_id")
+    had = was and isinstance(target, str) and db.row(ctx.conn, "SELECT 1 FROM lb_attendance_entries WHERE day_id=? AND wo_id=? AND engineer_id=?", (was["id"], wo["id"], target))
+    # an engineer taken off the work order after entering: the PM or QS can still correct what he entered
+    engineer, behalf = _who(ctx, a, site["id"], target, wo["engineers"] + ([target] if had else []))
+    if wo["start_date"] and day.isoformat() < wo["start_date"]:
+        raise RuleError("Work order %s starts on %s. Labour before that date is entered as a provisional vendor." % (wo["number"], wo["start_date"]))
     d = _open_day(ctx, site, day)
     cur = db.row(ctx.conn, "SELECT * FROM lb_attendance_entries WHERE day_id=? AND wo_id=? AND engineer_id=?", (d["id"], wo["id"], engineer))
+    if not cur:
+        # the same vendor entered as provisional earlier in the day: that entry becomes this one, so it is not counted twice
+        prov = db.row(ctx.conn, "SELECT * FROM lb_attendance_entries WHERE day_id=? AND wo_id IS NULL AND vendor_id=? AND work_head_id=? AND engineer_id=?", (d["id"], wo["vendor_id"], wo["work_head_id"], engineer))
+        if prov:
+            ds.check_can_enter(d["status"], prov["confirmed_at"] is not None)
+            ctx.conn.execute("UPDATE lb_attendance_entries SET wo_id=?, provisional=0 WHERE id=?", (wo["id"], prov["id"]))
+            cur = db.row(ctx.conn, "SELECT * FROM lb_attendance_entries WHERE id=?", (prov["id"],))
     ds.check_can_enter(d["status"], bool(cur and cur["confirmed_at"]))
     no_labour = inputs.flag(data.get("no_labour"))
+    if no_labour and core.rows_in(data.get("lines"), "labour lines", MAX_LINES):
+        raise RuleError('"No labour today" cannot be saved together with a count. Send one or the other.')
     lines = [] if no_labour else _clean_lines(ctx, data.get("lines"), set(wo["nmr_categories"]), set(wo["ot_categories"]))
     if not no_labour and not lines:
         raise RuleError('Enter at least one worker, or mark "No labour today"')
@@ -274,7 +303,7 @@ def save_provisional(ctx: Ctx, data: dict) -> dict:
     d = _open_day(ctx, site, day)
     cur = db.row(ctx.conn, "SELECT * FROM lb_attendance_entries WHERE day_id=? AND wo_id IS NULL AND vendor_id=? AND work_head_id=? AND engineer_id=?", (d["id"], vendor["id"], wh["id"], engineer))
     ds.check_can_enter(d["status"], bool(cur and cur["confirmed_at"]))
-    lines = _clean_lines(ctx, data.get("lines"), set(), set())            # no work order, so nothing on daily wages
+    lines = _clean_lines(ctx, data.get("lines"), set(), set(), has_order=False)
     if not lines:
         raise RuleError("Enter at least one worker")
     eid = _upsert(ctx, d, cur, wo_id=None, vendor_id=vendor["id"], work_head_id=wh["id"], engineer=engineer, behalf=behalf,
@@ -290,6 +319,8 @@ def delete_provisional(ctx: Ctx, entry_id) -> dict:
         raise NotFound("Entry not found")
     a = acc.load(ctx)
     acc.need(a, scope.ENTRY_ENTER, e["site_id"], "change daily labour")
+    if team.project_status(_site(ctx, e["site_id"])) == "closed":
+        raise RuleError("This project is closed, so nothing on it can be changed")
     if not e["provisional"]:
         raise RuleError('An entry against a work order is not removed: change it, or mark "No labour today"')
     if e["engineer_id"] != ctx.id and not a.can(scope.ENTRY_ON_BEHALF, e["site_id"]):
@@ -308,6 +339,8 @@ def attach_provisional(ctx: Ctx, wo_id) -> dict:
     if not wo:
         raise NotFound("Work order not found")
     acc.need(acc.load(ctx), scope.WO_SUBMIT, wo["site_id"], "attach provisional entries")
+    if team.project_status(_site(ctx, wo["site_id"])) == "closed":
+        raise RuleError("This project is closed, so nothing on it can be changed")
     if wo["status"] != ws.ACTIVE:
         raise RuleError("Provisional entries can be attached only to an active work order")
     rows = db.rows(ctx.conn, """SELECT e.id, e.day_id, e.engineer_id, d.day FROM lb_attendance_entries e JOIN lb_attendance_days d ON d.id=e.day_id
@@ -347,7 +380,7 @@ def set_no_work(ctx: Ctx, site_id, day, data: dict) -> dict:
         return day_summary(ctx, site["id"], day)
     reason = inputs.choice(reason, ds.NO_WORK_REASONS, "reason")
     note = inputs.text(data.get("note"), "Note", 300, required=(reason == "other"))
-    d = _open_day(ctx, site, day)
+    d = _open_day(ctx, site, day, back=NO_WORK_DAYS_BACK)        # a day off is marked later than labour can be entered
     ds.check_can_mark_no_work(d["status"], has_entries(ctx, d["id"]))
     ctx.conn.execute("UPDATE lb_attendance_days SET status='no_work', no_work_reason=?, no_work_note=?, no_work_by=?, updated_at=? WHERE id=?", (reason, note, ctx.id, core.now(), d["id"]))
     core.emit(ctx, "labour.day.no_work", "lb_day", d["id"], ctx.id, ctx.company_id, site_id=site["id"], day=day.isoformat(), reason=reason, note=note)
@@ -380,10 +413,10 @@ def my_day(ctx: Ctx, site_id, day, engineer_id=None) -> dict:
         if not behalf:
             raise Forbidden("Only the project manager or QS can open someone else's entries")
         who = inputs.ident(engineer_id, "a site engineer")
-        if who not in ctx.members:
-            raise RuleError("Choose a site engineer")
+        if who not in ctx.members or acc.for_member(ctx, who).project_roles.get(site["id"]) != scope.SITE_ENGINEER:
+            raise RuleError("Choose a site engineer of this project")
     row = day_row(ctx, site["id"], day)
-    orders = [w for w in active_work_orders(ctx, site["id"]) if who in w["engineers"]]
+    orders = [w for w in active_work_orders(ctx, site["id"], day) if who in w["engineers"]]
     for w in orders:
         e = row and db.row(ctx.conn, "SELECT * FROM lb_attendance_entries WHERE day_id=? AND wo_id=? AND engineer_id=?", (row["id"], w["id"], who))
         w["entry"] = entry_out(ctx, e) if e else None
@@ -392,6 +425,7 @@ def my_day(ctx: Ctx, site_id, day, engineer_id=None) -> dict:
         w["previous"] = {"day": prev["day"], "lines": lines_of(ctx, prev["id"])} if prev else None
         w["assigned"] = who in w["engineers"]
         w["engineer_count"] = len(w.pop("engineers"))
+        w.pop("start_date", None)
     prov = []
     if row:
         for e in db.rows(ctx.conn, "SELECT * FROM lb_attendance_entries WHERE day_id=? AND wo_id IS NULL AND engineer_id=? ORDER BY created_at", (row["id"], who)):
@@ -409,7 +443,18 @@ def my_day(ctx: Ctx, site_id, day, engineer_id=None) -> dict:
                                               WHERE h.site_id=? AND h.status='active' ORDER BY lower(n.name)""", (site["id"],)),
            "can_fill_on_behalf": behalf}
     out.update(day_summary(ctx, site["id"], day))
+    out["revisions"] = _revisions_of(ctx, row["id"], who) if row else []
     return out
+
+
+def _revisions_of(ctx: Ctx, day_id: str, engineer: str) -> list[dict]:
+    """What became of the revisions raised on this engineer's entries: he does not open the DLR, so he reads it here."""
+    import json
+    rows = db.rows(ctx.conn, """SELECT r.*, v.name vendor FROM lb_attendance_revisions r JOIN lb_attendance_entries e ON e.id=r.entry_id JOIN lb_vendors v ON v.id=e.vendor_id
+                                WHERE r.day_id=? AND e.engineer_id=? ORDER BY r.entered_at""", (day_id, engineer))
+    return [{"id": r["id"], "revision_no": r["revision_no"], "status": r["status"], "reason": r["reason"], "vendor": r["vendor"], "entered_by_name": _name(ctx, r["entered_by"]),
+             "entered_at": r["entered_at"], "decider_name": _name(ctx, r["decider_id"]), "decided_by_name": _name(ctx, r["decided_by"]), "decided_at": r["decided_at"],
+             "decision_remarks": r["decision_remarks"], "after": json.loads(r["after"] or "{}")} for r in rows]
 
 
 # ------------------------------------------------------------------ the status board (PM and QS)
@@ -484,6 +529,13 @@ def mark_absent(ctx: Ctx, site_id, day, data: dict) -> dict:
     d = parse_day(day)
     m = _engineer_on(ctx, site["id"], data.get("member_id"))
     on = inputs.flag(data.get("absent", True))
+    if team.project_status(site) == "closed":
+        raise RuleError("This project is closed, so nothing on it can be changed")
+    row = day_row(ctx, site["id"], d)
+    if on:
+        ds.check_date(d, core.today(), int(masters.setting(ctx, ctx.company_id, "backdate_days")), row is not None)
+        if row and row["status"] != ds.OPEN:
+            raise RuleError("This day is %s, so nobody is marked absent on it" % ("approved and locked" if row["status"] == ds.APPROVED else "a no-work day"))
     have = db.row(ctx.conn, "SELECT id FROM lb_engineer_absences WHERE site_id=? AND day=? AND member_id=?", (site["id"], d.isoformat(), m))
     if on and not have:
         ctx.conn.execute("INSERT INTO lb_engineer_absences(id, site_id, day, member_id, marked_by, marked_at) VALUES (?,?,?,?,?,?)", (db.new_id(), site["id"], d.isoformat(), m, ctx.id, core.now()))

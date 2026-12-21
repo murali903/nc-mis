@@ -301,7 +301,11 @@ class WorkOrders(LabourCase):
         self.assertIn("tax and Tally details are not complete", second["warnings"][-1])
 
     def test_expired_is_shown_not_stored(self):
-        a = self.active(start_date=day(-400), validity_months=6)
+        with self.assertRaises(RuleError):
+            self.active(start_date=day(-400), validity_months=6)               # cannot be issued already expired
+        a = self.active(start_date=day(-170), validity_months=6)
+        self.conn.execute("UPDATE lb_wo_revisions SET expiry_date=? WHERE wo_id=?", (day(-1), a["id"]))
+        a = wo.get_work_order(self.as_("pm"), a["id"])
         self.assertEqual((a["status"], a["shown_status"], a["status_name"]), ("active", "expired", "Expired"))
 
     def test_every_step_is_in_the_history(self):
