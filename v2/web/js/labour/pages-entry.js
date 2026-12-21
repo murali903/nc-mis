@@ -24,7 +24,9 @@ function pickProject(hrefFor, title, sub, rolesOk) {
       : empty('No project to show', 'You are not on the labour team of any project. The administrator assigns the team.'));
   };
 }
-function entryHome() { return pickProject((id) => '#/labour/entry/' + id + '/' + today(), 'Daily labour entry', 'The headcount of each vendor, each day.', (r) => true)(); }
+function entryHome() {
+  if (!(L.status.can && L.status.can.enter)) return h('div', null, pageHead('Daily labour entry', 'The headcount of each vendor, each day.'), empty('Not for your role', 'Daily labour is entered by site engineers, and by the project manager or QS on their behalf. The DLR register shows what was entered.'));
+  return pickProject((id) => '#/labour/entry/' + id + '/' + today(), 'Daily labour entry', 'The headcount of each vendor, each day.', (r) => true)(); }
 function boardHome() { return pickProject((id) => '#/labour/board/' + id + '/' + today(), 'DLR status board', 'Who has filled the daily labour count, and what is pending.', (r) => r !== 'site_engineer')(); }
 
 // ---------------------------------------------------------------- entry screen
