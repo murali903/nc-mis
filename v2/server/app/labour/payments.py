@@ -88,22 +88,30 @@ def _period(ctx: Ctx, site: dict, until=None) -> tuple[dt.date, dt.date]:
     return start, end
 
 
-def _man_days(ctx: Ctx, site_id: str, start: dt.date, end: dt.date) -> tuple[dict, list[str]]:
-    """(man-days per work order from approved days, days in the period that have labour but are not approved yet)."""
+def _man_days(ctx: Ctx, site_id: str, end: dt.date) -> tuple[dict, list[str]]:
+    """(man-days still to be paid per work order, days up to the period end that have labour but are not approved yet).
+
+    To be paid = all approved man-days up to the end of the period, less those already in a finally approved list.
+    Counting this way, and not only the dates inside the period, means labour approved (or attached to its work
+    order) after its week was paid comes into the next list, and nothing is paid twice.
+    """
     per_wo: dict[str, list] = {}
     open_days = set()
     for r in db.rows(ctx.conn, """SELECT d.day, d.status, e.wo_id, l.prw_full, l.prw_half, l.nmr_full, l.nmr_half, l.nmr_ot_hours FROM lb_attendance_days d
                                   JOIN lb_attendance_entries e ON e.day_id=d.id JOIN lb_attendance_lines l ON l.entry_id=e.id
-                                  WHERE d.site_id=? AND d.day>=? AND d.day<=? AND e.wo_id IS NOT NULL""", (site_id, start.isoformat(), end.isoformat())):
+                                  WHERE d.site_id=? AND d.day<=? AND e.wo_id IS NOT NULL""", (site_id, end.isoformat())):
         if r["status"] == "approved":
             per_wo.setdefault(r["wo_id"], []).append(r)
         else:
             open_days.add(r["day"])
-    return {w: mandays.totals(lines)["total"] for w, lines in per_wo.items()}, sorted(open_days)
+    paid = {r["wo_id"]: _d(r["md"]) for r in db.rows(ctx.conn, """SELECT r.wo_id, SUM(r.man_days) md FROM lb_payment_rows r JOIN lb_payment_lists p ON p.id=r.list_id
+                                                                  WHERE p.site_id=? AND p.status='approved' GROUP BY r.wo_id""", (site_id,))}
+    due = {w: float(_d(mandays.totals(lines)["total"]) - paid.get(w, ZERO)) for w, lines in per_wo.items()}
+    return due, sorted(open_days)
 
 
-def _build_rows(ctx: Ctx, list_id: str, site_id: str, start: dt.date, end: dt.date, working_days: int, number: str) -> list[str]:
-    days, open_days = _man_days(ctx, site_id, start, end)
+def _build_rows(ctx: Ctx, list_id: str, site_id: str, end: dt.date, working_days: int, number: str) -> list[str]:
+    days, open_days = _man_days(ctx, site_id, end)
     ctx.conn.execute("DELETE FROM lb_payment_rows WHERE list_id=?", (list_id,))
     facts = sorted((f for f in (_wo_facts(ctx, w) for w in days) if f and f["status"] == ws.ACTIVE and days[f["id"]] > 0), key=lambda f: (f["vendor"].lower(), f["number"]))
     for n, f in enumerate(facts, 1):
@@ -141,7 +149,7 @@ def preview(ctx: Ctx, site_id) -> dict:
     except RuleError as e:
         out.update(can_generate=False, reason=str(e))
         return out
-    out.update(period_from=start.isoformat(), period_to=end.isoformat(), unapproved_days=_man_days(ctx, site["id"], start, end)[1])
+    out.update(period_from=start.isoformat(), period_to=end.isoformat(), unapproved_days=_man_days(ctx, site["id"], end)[1])
     return out
 
 
@@ -158,7 +166,7 @@ def generate(ctx: Ctx, data: dict) -> dict:
     lid, number, now = db.new_id(), _next_number(ctx, site), core.now()
     ctx.conn.execute("""INSERT INTO lb_payment_lists(id, company_id, site_id, number, period_from, period_to, working_days, status, created_by, created_at, updated_at)
                         VALUES (?,?,?,?,?,?,?,'draft',?,?,?)""", (lid, ctx.company_id, site["id"], number, start.isoformat(), end.isoformat(), working, ctx.id, now, now))
-    _build_rows(ctx, lid, site["id"], start, end, working, number)
+    _build_rows(ctx, lid, site["id"], end, working, number)
     core.log(ctx.conn, "lb_payment_list", lid, ctx.id, "Generated", "%s to %s" % (start.isoformat(), end.isoformat()))
     core.emit(ctx, "labour.payment_list.generated", "lb_payment_list", lid, ctx.id, ctx.company_id, number=number, site_id=site["id"], period_from=start.isoformat(), period_to=end.isoformat())
     return get_list(ctx, lid)
@@ -172,7 +180,7 @@ def regenerate(ctx: Ctx, list_id) -> dict:
     _open_site(ctx, pl["site_id"])
     if pl["status"] != pr.DRAFT:
         raise RuleError("Only a draft can be regenerated. This list is %s." % pr.STATUS_NAMES[pl["status"]].lower())
-    _build_rows(ctx, pl["id"], pl["site_id"], dt.date.fromisoformat(pl["period_from"]), dt.date.fromisoformat(pl["period_to"]), pl["working_days"], pl["number"])
+    _build_rows(ctx, pl["id"], pl["site_id"], dt.date.fromisoformat(pl["period_to"]), pl["working_days"], pl["number"])
     ctx.conn.execute("UPDATE lb_payment_lists SET updated_at=? WHERE id=?", (core.now(), pl["id"]))
     core.log(ctx.conn, "lb_payment_list", pl["id"], ctx.id, "Regenerated from attendance")
     return get_list(ctx, pl["id"])
@@ -272,7 +280,7 @@ def send_back(ctx: Ctx, list_id, remarks) -> dict:
 
 
 def final_approve(ctx: Ctx, list_id) -> dict:
-    """Final approval. Every row with an amount becomes an advance on its work order, and the days of the period are locked."""
+    """Final approval. Every row with an amount becomes an advance on its work order, and the approved days up to the period end are locked."""
     pl = _list(ctx, list_id)
     acc.need(acc.load(ctx), scope.PAY_FINAL, pl["site_id"], "give the final approval")
     _open_site(ctx, pl["site_id"])
@@ -291,7 +299,7 @@ def final_approve(ctx: Ctx, list_id) -> dict:
                           inputs.db_num(amount), pl["created_by"], pl["created_at"], ctx.id, now))
         ctx.conn.execute("UPDATE lb_payment_rows SET advance_id=? WHERE id=?", (aid, r["id"]))
     ctx.conn.execute("UPDATE lb_payment_lists SET status='approved', approved_by=?, approved_at=?, updated_at=? WHERE id=?", (ctx.id, now, now, pl["id"]))
-    ctx.conn.execute("UPDATE lb_attendance_days SET locked_by_list_id=? WHERE site_id=? AND day>=? AND day<=?", (pl["id"], pl["site_id"], pl["period_from"], pl["period_to"]))
+    ctx.conn.execute("UPDATE lb_attendance_days SET locked_by_list_id=? WHERE site_id=? AND day<=? AND status='approved' AND locked_by_list_id IS NULL", (pl["id"], pl["site_id"], pl["period_to"]))
     core.log(ctx.conn, "lb_payment_list", pl["id"], ctx.id, "Final approval")
     core.emit(ctx, "labour.payment_list.approved", "lb_payment_list", pl["id"], ctx.id, ctx.company_id, number=pl["number"],
               amount=float(sum(pr.payable(r["actual_amount"], r["hold"]) for r in rows)))
@@ -350,7 +358,7 @@ def get_list(ctx: Ctx, list_id) -> dict:
     out["rows"] = [_row_out(ctx, pl, r, today) for r in db.rows(ctx.conn, "SELECT * FROM lb_payment_rows WHERE list_id=? ORDER BY line_no", (pl["id"],))]
     out["working_days"] = pl["working_days"]
     out["last_remarks"] = pl["last_remarks"]
-    out["unapproved_days"] = _man_days(ctx, pl["site_id"], dt.date.fromisoformat(pl["period_from"]), dt.date.fromisoformat(pl["period_to"]))[1] if pl["status"] == pr.DRAFT else []
+    out["unapproved_days"] = _man_days(ctx, pl["site_id"], dt.date.fromisoformat(pl["period_to"]))[1] if pl["status"] == pr.DRAFT else []
     prep, final = a.can(scope.PAY_PREPARE, pl["site_id"]), a.can(scope.PAY_FINAL, pl["site_id"])
     out["can"] = {"edit": pr.can_edit_rows(pl["status"], prep, final), "regenerate": pl["status"] == pr.DRAFT and prep, "discard": pl["status"] == pr.DRAFT and prep,
                   "pm_approve": pl["status"] == pr.DRAFT and a.can(scope.PAY_PM_APPROVE, pl["site_id"]), "final_approve": pl["status"] == pr.PM_APPROVED and final,
