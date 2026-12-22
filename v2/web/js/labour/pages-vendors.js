@@ -1,0 +1,81 @@
+// Labour vendors (contractors): one list shared by every project.
+// PM, QS and Accounts edit the general details; only Accounts edits tax, bank, Tally and status.
+import { h, mount, GET, POST, PUT, run, icon, modal, field, select, section, pageHead, listTable } from '../lib.js';
+
+export const vendorRoutes = [['/labour/vendors', vendorsPage]];
+
+const TONE = { incomplete: 'warn', active: 'success', blocked: 'danger' };
+const statusBadge = (v) => h('span', { class: 'badge ' + (TONE[v.status] || 'neutral') }, v.status_name);
+const group = (label, kids, hint) => h('div', { class: 'field' }, h('span', null, label), kids, hint ? h('small', null, hint) : null);
+
+async function vendorsPage() {
+  const view = h('div');
+  let data = await GET('/labour/vendors');
+  const draw = () => mount(view, 
+    pageHead('Labour vendors', 'Labour contractors, shared by every project. A new vendor stays Incomplete until Accounts fills its tax and Tally details.',
+      data.can.add ? h('button', { class: 'btn primary', onclick: () => vendorDialog(null) }, icon('plus', 16), 'Add a vendor') : null),
+    listTable({
+      columns: [
+        { key: 'code', label: 'Code' },
+        { key: 'name', label: 'Vendor', render: (v) => h('strong', null, v.name) },
+        { key: 'contact_person', label: 'Contact', render: (v) => [v.contact_person || '', v.contact_person ? h('br') : null, h('span', { class: 'muted small' }, v.mobile)], csv: (v) => (v.contact_person || '') + ' ' + v.mobile },
+        { key: 'trade_names', label: 'Trades', sortable: false, render: (v) => h('div', { class: 'chips' }, v.trade_names.map((t) => h('span', { class: 'chip' }, t))), csv: (v) => v.trade_names.join(' ') },
+        { key: 'pan', label: 'PAN', render: (v) => v.pan || h('span', { class: 'muted' }, 'Not set') },
+        { key: 'status', label: 'Status', render: (v) => [statusBadge(v), v.status === 'incomplete' && v.missing.length ? h('div', { class: 'muted small' }, 'Needs: ' + v.missing.join(', ')) : null], csv: (v) => v.status_name },
+      ],
+      rows: data.vendors, searchKeys: ['code', 'name', 'contact_person', 'mobile', 'pan'], csvName: 'labour-vendors',
+      filters: [{ key: 'status', label: 'All statuses', options: data.statuses }],
+      onRow: (v) => vendorDialog(v), empty: 'No labour vendors yet.',
+    }));
+
+  function vendorDialog(v) {
+    const g = data.can.edit_general, a = data.can.edit_accounts && !!v;
+    const input = (value, attrs, on) => h('input', Object.assign({ value: value == null ? '' : value, disabled: !on }, attrs || {}));
+    const name = input(v && v.name, { maxlength: 200 }, g), contact = input(v && v.contact_person, { maxlength: 120 }, g);
+    const mobile = input(v && v.mobile, { inputmode: 'tel', maxlength: 16 }, g), address = h('textarea', { rows: 2, maxlength: 500, disabled: !g }, v ? v.address || '' : '');
+    const trades = new Set(v ? v.trades : []);
+    const tradeBoxes = data.trades.map(([id, label]) => h('label', { class: 'inline-check' },
+      h('input', { type: 'checkbox', checked: trades.has(id), disabled: !g, onchange: (e) => { e.target.checked ? trades.add(id) : trades.delete(id); } }), ' ' + label));
+    const body = [h('div', { class: 'form-grid' }, field('Vendor name', name, { required: true }), field('Contact person', contact), field('Mobile', mobile, { required: true })),
+      field('Address', address), group('Trades', tradeBoxes.length ? h('div', { class: 'chips' }, tradeBoxes) : h('span', { class: 'muted' }, 'No work head names yet. They appear here once a project has work heads.'))];
+    let acc = null;
+    if (v) {
+      const pan = input(v.pan, { maxlength: 10, placeholder: 'ABCDE1234F' }, a), tds = input(v.tds_rate, { type: 'number', min: 0, max: 100, step: 'any' }, a);
+      const gstOn = h('input', { type: 'checkbox', checked: v.gst_registered, disabled: !a });
+      const gstin = input(v.gstin, { maxlength: 15 }, a), gstRate = input(v.gst_rate, { type: 'number', min: 0, max: 100, step: 'any' }, a);
+      const ledger = input(v.tally_ledger_name, { maxlength: 200 }, a), status = select(data.statuses, v.status, { disabled: !a });
+      const syncGst = () => { gstin.disabled = gstRate.disabled = !a || !gstOn.checked; }; gstOn.onchange = syncGst; syncGst();
+      acc = { pan, tds, gstOn, gstin, gstRate, ledger, status };
+      body.push(h('h4', { style: 'margin:18px 0 8px' }, 'Tax and Tally (Accounts)'),
+        a ? null : h('p', { class: 'muted' }, 'Only Accounts can change these.'),
+        h('div', { class: 'form-grid' }, field('PAN', pan), field('TDS rate (%)', tds, { hint: 'Applied on every bill of this vendor.' }),
+          group('GST', h('label', { class: 'inline-check' }, gstOn, ' GST registered')), field('GSTIN', gstin), field('GST rate (%)', gstRate),
+          field('Tally ledger name', ledger, { hint: 'Exactly as in Tally. Used to match imported payments.' }), field('Status', status)));
+      if ('bank_account_no' in v) {        // sent only to Accounts and the Managing Partner
+        const bank = { name: input(v.bank_account_name, { maxlength: 120 }, a), no: input(v.bank_account_no, { inputmode: 'numeric', maxlength: 24 }, a),
+          ifsc: input(v.bank_ifsc, { maxlength: 11 }, a), bank: input(v.bank_name, { maxlength: 120 }, a) };
+        acc.bank = bank;
+        body.push(h('h4', { style: 'margin:18px 0 8px' }, 'Bank account'),
+          h('div', { class: 'form-grid' }, field('Account holder', bank.name), field('Account number', bank.no), field('IFSC', bank.ifsc), field('Bank', bank.bank)));
+      }
+    } else {
+      body.push(h('p', { class: 'muted' }, 'Accounts is told about the new vendor and fills its PAN, TDS rate, bank and Tally details.'));
+    }
+    const save = h('button', { class: 'btn primary' }, v ? 'Save' : 'Add vendor');
+    const m = modal({ title: v ? v.code + ' · ' + v.name : 'Add a labour vendor', wide: true, body: h('div', null, body),
+      actions: [h('button', { class: 'btn', onclick: () => m.close() }, g || a ? 'Cancel' : 'Close'), g || a ? save : null] });
+    save.onclick = () => run(save, async () => {
+      const out = {};
+      if (g) Object.assign(out, { name: name.value, contact_person: contact.value, mobile: mobile.value, address: address.value, trades: [...trades] });
+      if (a) {
+        Object.assign(out, { pan: acc.pan.value, tds_rate: acc.tds.value, gst_registered: acc.gstOn.checked, gstin: acc.gstin.value, gst_rate: acc.gstRate.value,
+          tally_ledger_name: acc.ledger.value, status: acc.status.value });
+        if (acc.bank) Object.assign(out, { bank_account_name: acc.bank.name.value, bank_account_no: acc.bank.no.value, bank_ifsc: acc.bank.ifsc.value, bank_name: acc.bank.bank.value });
+      }
+      v ? await PUT('/labour/vendors/' + v.id, out) : await POST('/labour/vendors', out);
+      data = await GET('/labour/vendors'); m.close(); draw();
+    }, 'Saved');
+  }
+  draw();
+  return view;
+}

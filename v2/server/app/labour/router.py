@@ -1,0 +1,297 @@
+"""Every labour endpoint, under /api/labour. Nothing else in the module knows about the web framework.
+
+`register` is called once from app/main.py, which hands over its own `read` and `write` wrappers
+(sign-in, one transaction per action, repeat-safe writes), so this module behaves like the rest of
+the application without importing main.
+"""
+from __future__ import annotations
+
+import hmac
+import os
+
+from fastapi import Body, FastAPI, File, Request, UploadFile
+from fastapi.responses import Response
+
+from .. import db
+from ..core import NotFound
+from . import access, attendance, dlr, masters, pdf, register as reg, reminders, sheets, team, vendors, work_orders
+
+PREFIX = "/api/labour"
+
+
+def register(app: FastAPI, app_read, app_write) -> None:
+    # Every endpoint but `status` first checks that the module's tables are on this database.
+    def read(request: Request, fn):
+        return app_read(request, access.installed_only(fn))
+
+    def write(request: Request, fn):
+        return app_write(request, access.installed_only(fn))
+
+    # ------------------------------------------------------------------ module and team
+    @app.get(PREFIX + "/status")
+    def labour_status(request: Request):
+        return app_read(request, team.status)
+
+    @app.get(PREFIX + "/projects")
+    def labour_projects(request: Request):
+        return read(request, team.list_projects)
+
+    @app.get(PREFIX + "/projects/{site_id}")
+    def labour_project(site_id: str, request: Request):
+        return read(request, lambda ctx: team.get_project(ctx, site_id))
+
+    @app.put(PREFIX + "/projects/{site_id}")
+    def labour_project_update(site_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: team.update_project(ctx, site_id, data))
+
+    @app.put(PREFIX + "/projects/{site_id}/team")
+    def labour_team_member(site_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: team.set_team_member(ctx, site_id, data))
+
+    @app.get(PREFIX + "/people")
+    def labour_people(request: Request):
+        return read(request, team.people)
+
+    @app.put(PREFIX + "/global-roles")
+    def labour_global_role(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: team.set_global_role(ctx, data))
+
+    @app.put(PREFIX + "/limits")
+    def labour_limit(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: team.set_limit(ctx, data))
+
+    # ------------------------------------------------------------------ masters
+    @app.get(PREFIX + "/work-head-names")
+    def labour_work_head_names(request: Request):
+        return read(request, masters.work_head_names)
+
+    @app.post(PREFIX + "/work-head-names")
+    def labour_work_head_name_add(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: masters.add_work_head_name(ctx, data))
+
+    @app.get(PREFIX + "/projects/{site_id}/work-heads")
+    def labour_work_heads(site_id: str, request: Request):
+        return read(request, lambda ctx: masters.work_heads(ctx, site_id))
+
+    @app.post(PREFIX + "/projects/{site_id}/work-heads")
+    def labour_work_head_add(site_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: masters.add_work_head(ctx, site_id, data))
+
+    @app.get(PREFIX + "/work-heads/{work_head_id}")
+    def labour_work_head(work_head_id: str, request: Request):
+        return read(request, lambda ctx: masters.work_head(ctx, work_head_id))
+
+    @app.put(PREFIX + "/work-heads/{work_head_id}")
+    def labour_work_head_update(work_head_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: masters.update_work_head(ctx, work_head_id, data))
+
+    @app.post(PREFIX + "/work-heads/{work_head_id}/sub-heads")
+    def labour_sub_head_add(work_head_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: masters.add_sub_head(ctx, work_head_id, data))
+
+    @app.post(PREFIX + "/work-heads/{work_head_id}/sub-heads/upload")
+    async def labour_sub_heads_upload(work_head_id: str, request: Request, file: UploadFile = File(...)):
+        blob = await file.read(sheets.MAX_BYTES + 1)
+        return write(request, lambda ctx: masters.upload_sub_heads(ctx, work_head_id, file.filename or "", blob))
+
+    @app.put(PREFIX + "/sub-heads/{sub_head_id}")
+    def labour_sub_head_update(sub_head_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: masters.update_sub_head(ctx, sub_head_id, data))
+
+    @app.get(PREFIX + "/labour-categories")
+    def labour_categories(request: Request):
+        return read(request, masters.labour_categories)
+
+    @app.post(PREFIX + "/labour-categories")
+    def labour_category_add(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: masters.save_labour_category(ctx, data))
+
+    @app.put(PREFIX + "/labour-categories/{category_id}")
+    def labour_category_update(category_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: masters.save_labour_category(ctx, data, category_id))
+
+    @app.get(PREFIX + "/settings")
+    def labour_settings(request: Request):
+        return read(request, masters.settings)
+
+    @app.put(PREFIX + "/settings")
+    def labour_settings_update(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: masters.update_settings(ctx, data))
+
+    # ------------------------------------------------------------------ vendors
+    @app.get(PREFIX + "/vendors")
+    def labour_vendors(request: Request):
+        return read(request, vendors.list_vendors)
+
+    @app.get(PREFIX + "/vendors/pick")
+    def labour_vendor_pick(request: Request):
+        return read(request, vendors.pick_list)
+
+    @app.get(PREFIX + "/vendors/{vendor_id}")
+    def labour_vendor(vendor_id: str, request: Request):
+        return read(request, lambda ctx: vendors.get_vendor(ctx, vendor_id))
+
+    @app.post(PREFIX + "/vendors")
+    def labour_vendor_add(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: vendors.create_vendor(ctx, data))
+
+    @app.put(PREFIX + "/vendors/{vendor_id}")
+    def labour_vendor_update(vendor_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: vendors.update_vendor(ctx, vendor_id, data))
+
+    # ------------------------------------------------------------------ work orders
+    @app.get(PREFIX + "/work-orders")
+    def labour_work_orders(request: Request):
+        return read(request, work_orders.list_work_orders)
+
+    @app.get(PREFIX + "/work-orders/options/{site_id}")
+    def labour_work_order_options(site_id: str, request: Request):
+        return read(request, lambda ctx: work_orders.form_options(ctx, site_id))
+
+    @app.get(PREFIX + "/work-orders/{wo_id}")
+    def labour_work_order(wo_id: str, request: Request):
+        return read(request, lambda ctx: work_orders.get_work_order(ctx, wo_id))
+
+    @app.post(PREFIX + "/work-orders")
+    def labour_work_order_create(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: work_orders.create_draft(ctx, data))
+
+    @app.put(PREFIX + "/work-orders/{wo_id}")
+    def labour_work_order_update(wo_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: work_orders.update_draft(ctx, wo_id, data))
+
+    @app.delete(PREFIX + "/work-orders/{wo_id}")
+    def labour_work_order_delete(wo_id: str, request: Request):
+        return write(request, lambda ctx: work_orders.delete_draft(ctx, wo_id))
+
+    wo_actions = {
+        "submit": lambda ctx, wo_id, d: work_orders.submit(ctx, wo_id),
+        "approve": lambda ctx, wo_id, d: work_orders.approve(ctx, wo_id, d.get("remarks")),
+        "return": lambda ctx, wo_id, d: work_orders.send_back(ctx, wo_id, d.get("remarks")),
+        "take-over": lambda ctx, wo_id, d: work_orders.take_over(ctx, wo_id, d.get("remarks")),
+        "cancel": lambda ctx, wo_id, d: work_orders.cancel(ctx, wo_id, d.get("remarks")),
+        "attach-provisional": lambda ctx, wo_id, d: attendance.attach_provisional(ctx, wo_id),
+    }
+
+    @app.post(PREFIX + "/work-orders/{wo_id}/{action}")
+    def labour_work_order_action(wo_id: str, action: str, request: Request, data: dict = Body(default={})):
+        act = wo_actions.get(action)
+        if not act:
+            raise NotFound("Unknown action")
+        return write(request, lambda ctx: act(ctx, wo_id, data))
+
+    @app.put(PREFIX + "/work-orders/{wo_id}/engineers")
+    def labour_work_order_engineers(wo_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: work_orders.set_engineers(ctx, wo_id, data))
+
+    @app.get(PREFIX + "/work-orders/{wo_id}/pdf")
+    def labour_work_order_pdf(wo_id: str, request: Request, download: int = 0):
+        blob, name = read(request, lambda ctx: pdf.work_order_pdf(ctx, wo_id))
+        return Response(content=blob, media_type="application/pdf", headers={
+            "Content-Disposition": '%s; filename="%s.pdf"' % ("attachment" if download else "inline", name), "Cache-Control": "no-store"})
+
+    # ------------------------------------------------------------------ daily labour entry
+    DAY = PREFIX + "/projects/{site_id}/days/{day}"
+
+    @app.get(DAY + "/my")
+    def labour_my_day(site_id: str, day: str, request: Request, engineer_id: str = ""):
+        return read(request, lambda ctx: attendance.my_day(ctx, site_id, day, engineer_id or None))
+
+    @app.put(PREFIX + "/entries")
+    def labour_entry_save(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: attendance.save_entry(ctx, data))
+
+    @app.post(PREFIX + "/entries/provisional")
+    def labour_entry_provisional(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: attendance.save_provisional(ctx, data))
+
+    @app.delete(PREFIX + "/entries/{entry_id}")
+    def labour_entry_delete(entry_id: str, request: Request):
+        return write(request, lambda ctx: attendance.delete_provisional(ctx, entry_id))
+
+    @app.post(DAY + "/no-work")
+    def labour_no_work(site_id: str, day: str, request: Request, data: dict = Body(default={})):
+        return write(request, lambda ctx: attendance.set_no_work(ctx, site_id, day, data))
+
+    @app.get(DAY + "/board")
+    def labour_board(site_id: str, day: str, request: Request):
+        return read(request, lambda ctx: attendance.board(ctx, site_id, day))
+
+    @app.post(DAY + "/remind")
+    def labour_remind(site_id: str, day: str, request: Request, data: dict = Body(default={})):
+        return write(request, lambda ctx: attendance.remind(ctx, site_id, day, data))
+
+    @app.post(DAY + "/mark-absent")
+    def labour_mark_absent(site_id: str, day: str, request: Request, data: dict = Body(default={})):
+        return write(request, lambda ctx: attendance.mark_absent(ctx, site_id, day, data))
+
+    # ------------------------------------------------------------------ the DLR: confirming, revising, the report
+    @app.get(DAY + "/dlr")
+    def labour_dlr(site_id: str, day: str, request: Request):
+        return read(request, lambda ctx: dlr.day_view(ctx, site_id, day))
+
+    @app.post(DAY + "/confirm")
+    def labour_dlr_confirm(site_id: str, day: str, request: Request, data: dict = Body(default={})):
+        return write(request, lambda ctx: dlr.confirm(ctx, site_id, day, data))
+
+    @app.post(DAY + "/unconfirm")
+    def labour_dlr_unconfirm(site_id: str, day: str, request: Request):
+        return write(request, lambda ctx: dlr.unconfirm(ctx, site_id, day))
+
+    @app.post(PREFIX + "/revisions")
+    def labour_revision_request(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: dlr.request_revision(ctx, data))
+
+    @app.post(PREFIX + "/revisions/{revision_id}/{decision}")
+    def labour_revision_decide(revision_id: str, decision: str, request: Request, data: dict = Body(default={})):
+        if decision not in ("approve", "return"):
+            raise NotFound("Unknown action")
+        return write(request, lambda ctx: dlr.decide_revision(ctx, revision_id, decision == "approve", data.get("remarks")))
+
+    @app.get(DAY + "/dlr/pdf")
+    def labour_dlr_pdf(site_id: str, day: str, request: Request, download: int = 0):
+        blob, name = read(request, lambda ctx: pdf.dlr_pdf(ctx, site_id, day))
+        return Response(content=blob, media_type="application/pdf", headers={
+            "Content-Disposition": '%s; filename="%s.pdf"' % ("attachment" if download else "inline", name), "Cache-Control": "no-store"})
+
+    # ------------------------------------------------------------------ the DLR register
+    @app.get(PREFIX + "/dlr/waiting")
+    def labour_dlr_waiting(request: Request):
+        return read(request, dlr.waiting)
+
+    @app.get(PREFIX + "/dlr/projects")
+    def labour_dlr_projects(request: Request, day: str = ""):
+        return read(request, lambda ctx: reg.all_projects(ctx, day))
+
+    @app.get(PREFIX + "/dlr/missing")
+    def labour_dlr_missing(request: Request):
+        return read(request, reg.missing)
+
+    @app.get(PREFIX + "/projects/{site_id}/dlr/calendar")
+    def labour_dlr_calendar(site_id: str, request: Request, month: str = ""):
+        return read(request, lambda ctx: reg.calendar(ctx, site_id, month))
+
+    @app.get(PREFIX + "/projects/{site_id}/dlr/register")
+    def labour_dlr_register(site_id: str, request: Request, month: str = ""):
+        blob, name = read(request, lambda ctx: reg.monthly_xlsx(ctx, site_id, month))
+        return Response(content=blob, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={
+            "Content-Disposition": 'attachment; filename="%s.xlsx"' % name, "Cache-Control": "no-store"})
+
+    # ------------------------------------------------------------------ timed notices (called by a scheduler, not by a person)
+    def labour_cron(job: str, request: Request):
+        """Answers only to a caller that sends the scheduler's secret (CRON_SECRET, which Vercel sends by itself, or
+        MIS_CRON_SECRET). With no secret set on the server the endpoint does not exist."""
+        secret = os.environ.get("MIS_CRON_SECRET") or os.environ.get("CRON_SECRET") or ""
+        given = request.headers.get("authorization") or ""
+        if not secret or job not in reminders.JOBS or not hmac.compare_digest(given.encode("utf-8", "replace"), ("Bearer " + secret).encode()):
+            raise NotFound("Not found")
+        conn = db.connect()
+        try:
+            with db.tx(conn):
+                return reminders.run(conn, job)
+        finally:
+            conn.close()
+
+    # Vercel's scheduler calls with GET; a person or another scheduler may use POST. One handler, two named routes.
+    app.add_api_route(PREFIX + "/cron/{job}", labour_cron, methods=["GET"], name="labour_cron_get", operation_id="labour_cron_get")
+    app.add_api_route(PREFIX + "/cron/{job}", labour_cron, methods=["POST"], name="labour_cron_post", operation_id="labour_cron_post")
