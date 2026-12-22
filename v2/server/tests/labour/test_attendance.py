@@ -50,7 +50,7 @@ class Entry(LabourCase):
     def order(self, vendor, nmr=False, sub=None):
         items = [{"basis": "prw", "sub_head_id": sub or self.sub, "quantity": 100, "rate": 300}]
         if nmr:
-            items += [{"basis": "nmr", "labour_category_id": self.carp, "quantity": 50, "rate": 900}, {"basis": "nmr_ot", "labour_category_id": self.carp, "quantity": 20, "rate": 150}]
+            items += [{"basis": "nmr", "hours_per_day": 8, "labour_category_id": self.carp, "quantity": 50, "rate": 900}, {"basis": "nmr_ot", "labour_category_id": self.carp, "quantity": 20, "rate": 150}]
         d = wo.create_draft(self.as_("qs"), {"site_id": "cif", "work_head_id": self.wh, "vendor_id": vendor, "wo_date": day(-5), "start_date": day(-5), "validity_months": 6,
                                              "expected_strength": 12, "weekly_advance_per_person": 1500, "sd_pct": 5, "in_charge_id": "pm", "items": items})
         return wo.submit(self.as_("pm"), d["id"])["id"]

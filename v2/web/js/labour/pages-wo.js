@@ -80,7 +80,7 @@ async function one({ id }) {
       (w.warnings || []).map((t) => h('div', { class: 'callout warn' }, icon('alert'), h('div', null, t))),
       w.status === 'active' && !w.engineers.length && act('assign_engineers') ? h('div', { class: 'callout bad' }, icon('alert'), h('div', null, h('b', null, 'No site engineer is assigned. '), 'Nobody can enter daily labour for this work order until one is.')) : null,
     ];
-    const itemCols = [{ key: 'line_no', label: '#' }, { key: 'name', label: 'Item', render: (i) => [h('strong', null, i.name), h('div', { class: 'muted small' }, i.basis_name)] },
+    const itemCols = [{ key: 'line_no', label: '#' }, { key: 'name', label: 'Item', render: (i) => [h('strong', null, i.name), h('div', { class: 'muted small' }, i.basis_name + (i.hours_per_day ? ' · one man-day is ' + i.hours_per_day + ' hours' : ''))] },
       { key: 'unit', label: 'Unit' }, { key: 'quantity', label: 'Quantity', cls: 'num', render: (i) => num(i.quantity) }]
       .concat(money(w) ? [{ key: 'rate', label: 'Rate (Rs.)', cls: 'num', render: (i) => inr(i.rate) }, { key: 'amount', label: 'Amount (Rs.)', cls: 'num', render: (i) => inr(i.amount) }] : []);
     mount(view, h('a', { class: 'back', href: '#/labour/work-orders' }, 'All work orders'),
@@ -161,13 +161,14 @@ async function form({ id }) {
       if (!options.length) { toast(basis === 'prw' ? 'This work head has no sub-heads yet. Add them on the work head page.' : 'There are no labour categories', 'err'); return; }
       const r = { ref: select(options, item ? (basis === 'prw' ? item.sub_head_id : item.labour_category_id) : options[0][0]),
         qty: h('input', { type: 'number', min: 0, step: 'any', value: item ? item.quantity : '', oninput: recalc }),
-        rate: h('input', { type: 'number', min: 0, step: 'any', value: item ? item.rate : '', oninput: recalc }) };
-      r.tr = h('tr', null, h('td', null, r.ref), h('td', null, r.qty), h('td', null, r.rate),
+        rate: h('input', { type: 'number', min: 0, step: 'any', value: item ? item.rate : '', oninput: recalc }),
+        hours: basis === 'nmr' ? select([['', 'Choose'], ['8', '8 hours'], ['12', '12 hours']], item && item.hours_per_day ? String(item.hours_per_day) : '') : null };
+      r.tr = h('tr', null, h('td', null, r.ref), basis === 'nmr' ? h('td', null, r.hours) : null, h('td', null, r.qty), h('td', null, r.rate),
         h('td', null, h('button', { class: 'icon-btn', type: 'button', title: 'Remove', onclick: () => { rows[basis].splice(rows[basis].indexOf(r), 1); r.tr.remove(); recalc(); } }, icon('trash', 15))));
       rows[basis].push(r); tables[basis].append(r.tr);
     };
     const block = (basis, title, what, qtyLabel, rateLabel, hint) => section(title, h('p', { class: 'muted' }, hint),
-      h('table', { class: 'table' }, h('thead', null, h('tr', null, h('th', null, what), h('th', null, qtyLabel), h('th', null, rateLabel), h('th'))), tables[basis]),
+      h('table', { class: 'table' }, h('thead', null, h('tr', null, h('th', null, what), basis === 'nmr' ? h('th', null, 'One man-day is') : null, h('th', null, qtyLabel), h('th', null, rateLabel), h('th'))), tables[basis]),
       h('button', { class: 'btn sm', type: 'button', style: 'margin-top:10px', onclick: () => addRow(basis) }, icon('plus', 15), 'Add a line'));
     (cur ? cur.items : []).forEach((i) => addRow(i.basis, i));
     head.onchange = () => { rows.prw.slice().forEach((r) => r.tr.remove()); rows.prw.length = 0; recalc(); };
@@ -175,7 +176,7 @@ async function form({ id }) {
     const save = h('button', { class: 'btn primary' }, 'Save draft');
     save.onclick = () => run(save, async () => {
       const items = [].concat(rows.prw.map((r) => ({ basis: 'prw', sub_head_id: r.ref.value, quantity: r.qty.value, rate: r.rate.value })),
-        rows.nmr.map((r) => ({ basis: 'nmr', labour_category_id: r.ref.value, quantity: r.qty.value, rate: r.rate.value })),
+        rows.nmr.map((r) => ({ basis: 'nmr', labour_category_id: r.ref.value, quantity: r.qty.value, rate: r.rate.value, hours_per_day: r.hours.value })),
         rows.nmr_ot.map((r) => ({ basis: 'nmr_ot', labour_category_id: r.ref.value, quantity: r.qty.value, rate: r.rate.value })));
       const out = { work_head_id: head.value, vendor_id: vendor.value, wo_date: woDate.value, start_date: start.value, validity_months: months.value, in_charge_id: incharge.value,
         expected_strength: strength.value, weekly_advance_per_person: advance.value, sd_pct: sd.value, terms: terms.value, items };
@@ -188,7 +189,7 @@ async function form({ id }) {
         field('Vendor', vendor, { required: true }), field('Work order date', woDate, { required: true }), field('Start date', start, { required: true }),
         field('Validity (months)', months, { required: true, hint: 'The expiry date is worked out from the start date.' }), field('Project manager in charge', incharge, { required: true }))),
       block('prw', 'Piece rate items', 'Sub-head', 'Quantity', 'Rate (Rs. per unit)', 'Work paid on measured quantity. A sub-head can appear once.'),
-      block('nmr', 'Manpower items (per man-day)', 'Labour category', 'Estimated man-days', 'Rate (Rs. per man-day)', 'Workers the vendor gives on daily wages. One line per labour category.'),
+      block('nmr', 'Manpower items (per man-day)', 'Labour category', 'Estimated man-days', 'Rate (Rs. per man-day)', 'Workers the vendor gives on daily wages. One line per labour category. Say whether the rate is for a man-day of 8 hours or 12 hours.'),
       block('nmr_ot', 'Manpower overtime items (per hour)', 'Labour category', 'Estimated hours', 'Rate (Rs. per hour)', 'Only for categories that also have a manpower line above.'),
       section('Commercial terms', h('div', { class: 'form-grid' },
         field('Expected deployment strength', strength, { required: true, hint: 'Workers the vendor commits to keep on site.' }),

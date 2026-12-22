@@ -1,6 +1,8 @@
 // Labour vendors (contractors): one list shared by every project.
 // PM, QS and Accounts edit the general details; only Accounts edits tax, bank, Tally and status.
-import { h, mount, GET, POST, PUT, run, icon, modal, field, select, section, pageHead, listTable } from '../lib.js';
+import { h, mount, GET, POST, PUT, run, icon, inr, modal, field, select, section, pageHead, listTable } from '../lib.js';
+
+const woHref = (id) => '#/labour/work-orders/' + id;
 
 export const vendorRoutes = [['/labour/vendors', vendorsPage]];
 
@@ -36,8 +38,30 @@ async function vendorsPage() {
     const trades = new Set(v ? v.trades : []);
     const tradeBoxes = data.trades.map(([id, label]) => h('label', { class: 'inline-check' },
       h('input', { type: 'checkbox', checked: trades.has(id), disabled: !g, onchange: (e) => { e.target.checked ? trades.add(id) : trades.delete(id); } }), ' ' + label));
+    const tradeList = h('div', { class: 'chips' }, tradeBoxes);
+    const newTrade = h('input', { maxlength: 80, placeholder: 'A trade not in the list', style: 'max-width:240px' });
+    const addTrade = h('button', { class: 'btn sm', type: 'button' }, icon('plus', 14), 'Add trade');
+    addTrade.onclick = () => run(addTrade, async () => {
+      if (!newTrade.value.trim()) throw new Error('Type the name of the trade');
+      const t = await POST('/labour/work-head-names', { name: newTrade.value });
+      if (!data.trades.some(([id]) => id === t.id)) {
+        data.trades.push([t.id, t.name]);
+        tradeList.append(h('label', { class: 'inline-check' }, h('input', { type: 'checkbox', checked: true, onchange: (e) => { e.target.checked ? trades.add(t.id) : trades.delete(t.id); } }), ' ' + t.name));
+      }
+      trades.add(t.id); newTrade.value = '';
+    });
     const body = [h('div', { class: 'form-grid' }, field('Vendor name', name, { required: true }), field('Contact person', contact), field('Mobile', mobile, { required: true })),
-      field('Address', address), group('Trades', tradeBoxes.length ? h('div', { class: 'chips' }, tradeBoxes) : h('span', { class: 'muted' }, 'No work head names yet. They appear here once a project has work heads.'))];
+      field('Address', address), group('Trades', [tradeList, g ? h('div', { style: 'display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap' }, newTrade, addTrade) : null])];
+    const links = h('div');
+    if (v) GET('/labour/vendors/' + v.id).then((d) => {          // what this vendor is tied to: its work orders and, through them, the projects
+      const wos = d.work_orders || [];
+      mount(links, h('h4', { style: 'margin:18px 0 8px' }, 'Work orders (' + wos.length + ')'),
+        wos.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('tbody', null, wos.map((w) => h('tr', { style: 'cursor:pointer', onclick: () => { m.close(); location.hash = woHref(w.id); } },
+          h('td', null, h('strong', null, w.number || 'Draft')), h('td', null, w.project_code), h('td', null, w.work_head), h('td', { class: 'num' }, w.value == null ? '' : inr(w.value)), h('td', null, w.status_name))))))
+          : h('p', { class: 'muted' }, 'No work orders yet.'),
+        h('h4', { style: 'margin:18px 0 8px' }, 'Projects'), (d.sites || []).length ? h('div', { class: 'chips' }, d.sites.map((s) => h('span', { class: 'chip' }, s.code))) : h('p', { class: 'muted' }, 'Not working on any project yet.'),
+        h('h4', { style: 'margin:18px 0 8px' }, 'Payments'), h('p', { class: 'muted' }, 'Payments to this vendor will be listed here once the weekly payment list is in use.'));
+    }).catch(() => {});
     let acc = null;
     if (v) {
       const pan = input(v.pan, { maxlength: 10, placeholder: 'ABCDE1234F' }, a), tds = input(v.tds_rate, { type: 'number', min: 0, max: 100, step: 'any' }, a);
@@ -62,6 +86,7 @@ async function vendorsPage() {
       body.push(h('p', { class: 'muted' }, 'Accounts is told about the new vendor and fills its PAN, TDS rate, bank and Tally details.'));
     }
     const save = h('button', { class: 'btn primary' }, v ? 'Save' : 'Add vendor');
+    body.push(links);
     const m = modal({ title: v ? v.code + ' · ' + v.name : 'Add a labour vendor', wide: true, body: h('div', null, body),
       actions: [h('button', { class: 'btn', onclick: () => m.close() }, g || a ? 'Cancel' : 'Close'), g || a ? save : null] });
     save.onclick = () => run(save, async () => {

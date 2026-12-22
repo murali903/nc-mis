@@ -1,5 +1,6 @@
 import { h, icon, GET, badge, inr, fdate, ago, num, section, empty, pageHead, listTable, statusLabel, periodPicker, mount, PERIODS } from './lib.js';
 import { S, can, canAny } from './state.js';
+import { labourWaiting } from './labour/index.js';
 import { donut, STATUS_COLOR } from './charts.js';
 import { budgetCard } from './pages-admin.js';
 
@@ -51,11 +52,12 @@ async function dashboard() {
 async function dashboardBody(q, periodKey, picker) {
   const label = periodKey ? (PERIODS.find((p) => p[0] === periodKey) || [, ''])[1].toLowerCase() : '';
   const [d, bud] = await Promise.all([GET('/dashboard' + q), canAny('po.view_company', 'indent.approve', 'admin.manage') ? GET('/budgets').catch(() => []) : []]);
-  const w = d.waiting, nWait = w.indents.length + w.pos.length + w.local.length;
+  const lw = await labourWaiting();          // labour work orders and daily labour reports waiting on this person
+  const w = d.waiting, nWait = w.indents.length + w.pos.length + w.local.length + lw.length;
   const tag = (rows, base) => rows.map((r) => ({ ...r, _href: base + r.id }));
   const m = d.more, stats = [];
   const add = (...x) => stats.push(stat(...x));
-  if (canAny('indent.approve', 'po.approve')) add('Awaiting your decision', nWait, 'usercheck', '#/approvals', { alert: nWait > 0 });
+  if (canAny('indent.approve', 'po.approve') || lw.length) add('Awaiting your decision', nWait, 'usercheck', '#/approvals', { alert: nWait > 0 });
   if (can('indent.create')) { add('My drafts', m.my_drafts, 'file', '#/indents'); add('Returned to me', m.returned, 'alert', '#/indents', { alert: m.returned > 0 }); }
   add('Open indents', d.totals.open_indents, 'file', '#/indents', { sub: m.urgent ? m.urgent + ' urgent' : null });
   if (can('po.create')) {
@@ -78,7 +80,8 @@ async function dashboardBody(q, periodKey, picker) {
       columns: [{ key: 'kind', label: 'Type', sortable: false }, { key: 'number', label: 'Number', render: (r) => h('span', { class: 'mono' }, r.number || '') }, { key: 'what', label: 'Details' }, { key: 'who', label: 'From' }, { key: 'val', label: 'Value', cls: 'num' }],
       rows: [...w.indents.map((r) => ({ kind: 'Indent', number: r.number, what: r.site + ': ' + (r.first_item || ''), who: r.creator, val: '', _href: '#/indents/' + r.id })),
         ...w.pos.map((r) => ({ kind: 'Purchase order', number: r.number, what: (r.vendor || '') + ', ' + r.site, who: r.creator, val: inr(r.total), _href: '#/pos/' + r.id })),
-        ...w.local.map((r) => ({ kind: 'Local purchase', number: r.number, what: r.vendor_name + ', ' + r.site, who: r.recorded_by, val: inr(r.total), _href: '#/local/' + r.id }))],
+        ...w.local.map((r) => ({ kind: 'Local purchase', number: r.number, what: r.vendor_name + ', ' + r.site, who: r.recorded_by, val: inr(r.total), _href: '#/local/' + r.id })),
+        ...lw.map((r) => ({ kind: r.kind, number: r.number, what: r.what, who: r.who, val: r.value == null ? '' : inr(r.value), _href: r.href }))],
       onRow: (r) => { location.hash = r._href; } }))));
   }
   if (d.store.length) left.push(h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'Material to receive at your sites'), h('a', { class: 'btn sm primary', href: '#/receipts/new' }, 'Record a receipt')),
@@ -123,7 +126,7 @@ async function dashboardBody(q, periodKey, picker) {
 }
 
 async function approvals() {
-  const d = await GET('/dashboard'), w = d.waiting;
+  const d = await GET('/dashboard'), w = d.waiting, lw = await labourWaiting();
   const opts = (rows, k) => [...new Set(rows.map((r) => r[k]).filter(Boolean))].sort().map((v) => [v, v]);
   const cardFor = (title, rows, cols, base, extra = []) => section(title + ' (' + rows.length + ')', rows.length ? listTable({ columns: cols, rows, onRow: (r) => { location.hash = base + r.id; },
     searchKeys: ['number', 'site', 'creator', 'vendor', 'vendor_name', 'recorded_by', 'first_item'],
@@ -131,5 +134,7 @@ async function approvals() {
   return h('div', null, pageHead('My approvals', 'Items awaiting your decision. They are routed to you by your position in the reporting line.'),
     cardFor('Indents', w.indents, indentCols([{ key: 'creator', label: 'Raised by' }]), '#/indents/', [['priority', 'All priorities']]),
     cardFor('Purchase orders', w.pos, [...poCols(), { key: 'creator', label: 'Raised by' }], '#/pos/', [['vendor', 'All vendors']]),
-    cardFor('Local purchases', w.local, [{ key: 'number', label: 'Number', render: (r) => h('span', { class: 'mono' }, r.number) }, { key: 'vendor_name', label: 'Shop' }, { key: 'site', label: 'Site' }, { key: 'total', label: 'Bill', cls: 'num', render: (r) => inr(r.total) }, { key: 'recorded_by', label: 'Recorded by' }], '#/local/'));
+    cardFor('Local purchases', w.local, [{ key: 'number', label: 'Number', render: (r) => h('span', { class: 'mono' }, r.number) }, { key: 'vendor_name', label: 'Shop' }, { key: 'site', label: 'Site' }, { key: 'total', label: 'Bill', cls: 'num', render: (r) => inr(r.total) }, { key: 'recorded_by', label: 'Recorded by' }], '#/local/'),
+    lw.length ? section('Labour (' + lw.length + ')', listTable({ columns: [{ key: 'kind', label: 'Type' }, { key: 'number', label: 'Number', render: (r) => h('span', { class: 'mono' }, r.number || '') }, { key: 'what', label: 'Details' },
+      { key: 'who', label: 'From' }, { key: 'value', label: 'Value', cls: 'num', render: (r) => (r.value == null ? '' : inr(r.value)) }], rows: lw, onRow: (r) => { location.hash = r.href; } })) : null);
 }

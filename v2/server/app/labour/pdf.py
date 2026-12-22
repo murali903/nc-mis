@@ -45,7 +45,7 @@ def work_order_pdf(ctx: Ctx, wo_id: str) -> tuple[bytes, str]:
     story += [pdfdocs._pair(order, party), Spacer(1, 3 * mm),
               pdfdocs._box("Project", [("Project", "%s (%s)" % (site["name"], d["project_code"])), ("Location", site["location"]), ("Client", site["client"]),
                                        ("Project manager in charge", d["in_charge_name"])], W), Spacer(1, 3 * mm)]
-    rows = [[str(n), "%s\n%s" % (i["name"], ws.BASIS_NAMES[i["basis"]]), i["unit"], num(i["quantity"]), inr(i["rate"]), inr(i["amount"])]
+    rows = [[str(n), "%s\n%s%s" % (i["name"], ws.BASIS_NAMES[i["basis"]], " · one man-day is %d hours" % i["hours_per_day"] if i.get("hours_per_day") else ""), i["unit"], num(i["quantity"]), inr(i["rate"]), inr(i["amount"])]
             for n, i in enumerate(d["items"], 1)]
     head = [("#", False), ("Item", False), ("Unit", False), ("Quantity", True), ("Rate (Rs.)", True), ("Amount (Rs.)", True)]
     story += [pdfdocs._table(head, rows, [9 * mm, W - 9 * mm - 20 * mm - 26 * mm - 28 * mm - 32 * mm, 20 * mm, 26 * mm, 28 * mm, 32 * mm]), Spacer(1, 2 * mm),

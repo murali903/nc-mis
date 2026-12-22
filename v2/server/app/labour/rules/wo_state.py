@@ -26,6 +26,9 @@ BASIS_NAMES = {PRW: "Piece rate work", NMR: "Manpower (per man-day)", NMR_OT: "M
 UNIT_FOR = {NMR: "man-day", NMR_OT: "hour"}
 
 
+SHIFT_HOURS = (8, 12)          # what one man-day of a manpower item can mean
+
+
 def expiry_date(start: dt.date, validity_months: int) -> dt.date:
     """The last day the work order is valid: `validity_months` calendar months from the start date, less a day."""
     months = start.month - 1 + validity_months

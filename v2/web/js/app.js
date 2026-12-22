@@ -7,7 +7,7 @@ import { stockRoutes } from './pages-stock.js';
 import { adminRoutes } from './pages-admin.js';
 import { accountRoutes } from './pages-account.js';
 import { authView, authMode } from './pages-auth.js';
-import { labourRoutes, labourNav, loadLabour } from './labour/index.js';
+import { labourRoutes, labourNav, loadLabour, labourWaiting } from './labour/index.js';
 
 const routes = [...dashboardRoutes, ...indentRoutes, ...poRoutes, ...stockRoutes, ...adminRoutes, ...accountRoutes, ...labourRoutes];
 const root = $('#root');
@@ -149,7 +149,7 @@ export async function refreshBadges() {
     const me = await GET('/me'); S.me.unread = me.unread;
     const dot = $('#bell-dot'); if (dot) { dot.textContent = me.unread; dot.style.display = me.unread ? '' : 'none'; }
     if (canAny('indent.approve', 'po.approve')) {
-      const d = await GET('/dashboard'); badge.approvals = d.waiting.indents.length + d.waiting.pos.length + d.waiting.local.length;
+      const d = await GET('/dashboard'); badge.approvals = d.waiting.indents.length + d.waiting.pos.length + d.waiting.local.length + (await labourWaiting()).length;
       document.querySelectorAll('[data-badge=approvals]').forEach((b) => { b.textContent = badge.approvals; b.style.display = badge.approvals ? '' : 'none'; });
     }
     document.title = (badge.approvals ? '(' + badge.approvals + ') ' : '') + 'Navya Procure | Navya Constructions';

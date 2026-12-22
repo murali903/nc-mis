@@ -16,6 +16,13 @@ export async function loadLabour() {
   return L.status;
 }
 
+// Everything waiting on this person in the labour module, as rows the main dashboard and "My approvals" can show.
+// Empty when the module is off or the person has nothing to decide.
+export async function labourWaiting() {
+  if (!L.status.installed || !L.status.member) return [];
+  try { return await GET('/labour/waiting'); } catch (e) { return []; }
+}
+
 export const labourRoutes = [...teamRoutes, ...masterRoutes, ...vendorRoutes, ...woRoutes, ...entryRoutes, ...dlrRoutes];
 
 export function labourNav() {
@@ -26,7 +33,7 @@ export function labourNav() {
     ['#/labour/board', 'DLR status board', 'grid', !!(s.can && s.can.board)],
     ['#/labour/dlr', 'DLR register' + (s.dlr_waiting ? ' (' + s.dlr_waiting + ' waiting)' : ''), 'history', !!(s.can && s.can.board) || !!s.dlr_waiting],
     ['#/labour/work-orders', 'Work orders' + (s.waiting ? ' (' + s.waiting + ' waiting)' : ''), 'file', true],
-    ['#/labour/projects', 'Labour projects', 'building', !!(s.can && (s.can.see_projects || s.can.board))],
+    ['#/labour/projects', 'Projects', 'building', !!(s.can && (s.can.see_projects || s.can.board))],
     ['#/labour/vendors', 'Labour vendors', 'store', !!(s.can && s.can.see_vendors)],
     ['#/labour/settings', 'Labour settings', 'sliders', !!(s.can && s.can.see_masters)],
     ['#/labour/setup', 'Labour roles and limits', 'shield', !!(s.can && s.can.setup)],

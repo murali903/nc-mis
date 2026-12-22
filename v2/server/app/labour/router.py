@@ -14,7 +14,7 @@ from fastapi.responses import Response
 
 from .. import db
 from ..core import NotFound
-from . import access, attendance, dlr, masters, pdf, register as reg, reminders, sheets, team, vendors, work_orders
+from . import access, attendance, dlr, inbox, masters, pdf, register as reg, reminders, sheets, team, vendors, work_orders
 
 PREFIX = "/api/labour"
 
@@ -31,6 +31,10 @@ def register(app: FastAPI, app_read, app_write) -> None:
     @app.get(PREFIX + "/status")
     def labour_status(request: Request):
         return app_read(request, team.status)
+
+    @app.get(PREFIX + "/waiting")
+    def labour_waiting(request: Request):
+        return read(request, inbox.waiting)
 
     @app.get(PREFIX + "/projects")
     def labour_projects(request: Request):

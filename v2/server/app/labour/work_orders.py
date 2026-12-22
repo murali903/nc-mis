@@ -199,6 +199,7 @@ def _detail(ctx: Ctx, a: scope.Access, wo: dict) -> dict:
         "items": [{"id": i["id"], "line_no": i["line_no"], "basis": i["basis"], "basis_name": ws.BASIS_NAMES[i["basis"]],
                    "sub_head_id": i["sub_head_id"], "labour_category_id": i["labour_category_id"],
                    "name": i["sub_head_name"] if i["basis"] == ws.PRW else i["category_name"], "unit": i["unit"],
+                   "hours_per_day": i["hours_per_day"],
                    "quantity": float(i["quantity"]), "rate": float(i["rate"]), "amount": float(ws.amount(i["quantity"], i["rate"]))} for i in items],
         "engineers": [{"member_id": m, "name": _name(ctx, m)} for m in engineers],
         "history": _history(ctx, wo["id"]),
@@ -319,6 +320,12 @@ def _clean_items(ctx: Ctx, raw, work_head_id: str) -> list[dict]:
                 if cid not in cats:
                     raise RuleError("Choose a labour category")
                 item.update(labour_category_id=cid, unit=ws.UNIT_FOR[basis])
+                if basis == ws.NMR:
+                    hours = r.get("hours_per_day")
+                    hours = int(hours) if isinstance(hours, str) and hours.strip().isdigit() and hours.isascii() else hours
+                    if hours not in ws.SHIFT_HOURS or isinstance(hours, bool):
+                        raise RuleError("Choose the hours in one man-day: 8 or 12")
+                    item["hours_per_day"] = hours
         except RuleError as e:
             raise RuleError("Item %d: %s" % (n, e))
         out.append(item)
@@ -328,8 +335,8 @@ def _clean_items(ctx: Ctx, raw, work_head_id: str) -> list[dict]:
 def _write_items(ctx: Ctx, revision_id: str, items: list[dict]) -> Decimal:
     ctx.conn.execute("DELETE FROM lb_wo_items WHERE revision_id=?", (revision_id,))
     for n, i in enumerate(items, 1):
-        ctx.conn.execute("INSERT INTO lb_wo_items(id, revision_id, line_no, basis, sub_head_id, labour_category_id, unit, quantity, rate) VALUES (?,?,?,?,?,?,?,?,?)",
-                         (db.new_id(), revision_id, n, i["basis"], i["sub_head_id"], i["labour_category_id"], i["unit"], inputs.db_num(i["quantity"]), inputs.db_num(i["rate"])))
+        ctx.conn.execute("INSERT INTO lb_wo_items(id, revision_id, line_no, basis, sub_head_id, labour_category_id, unit, quantity, rate, hours_per_day) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                         (db.new_id(), revision_id, n, i["basis"], i["sub_head_id"], i["labour_category_id"], i["unit"], inputs.db_num(i["quantity"]), inputs.db_num(i["rate"]), i.get("hours_per_day")))
     value = ws.total(items)
     if value > MAX_VALUE:
         raise RuleError("The work order value is too large. Check the quantities and rates.")
@@ -445,6 +452,8 @@ def _complete(ctx: Ctx, wo: dict, rev: dict, items: list[dict]) -> None:
     if vendor["status"] == "blocked":
         raise RuleError("%s is blocked and cannot be given a work order" % vendor["name"])
     for i in items:
+        if i["basis"] == ws.NMR and i["hours_per_day"] not in ws.SHIFT_HOURS:
+            raise RuleError("%s: say whether one man-day is 8 or 12 hours" % i["category_name"])
         if i["basis"] == ws.PRW and not db.row(ctx.conn, "SELECT 1 FROM lb_sub_heads WHERE id=? AND active=1", (i["sub_head_id"],)):
             raise RuleError("%s is no longer in use: remove it from the work order" % i["sub_head_name"])
         if i["basis"] != ws.PRW and not db.row(ctx.conn, "SELECT 1 FROM lb_labour_categories WHERE id=? AND active=1", (i["labour_category_id"],)):

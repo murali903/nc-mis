@@ -64,7 +64,7 @@ class WorkOrders(LabourCase):
     # -- drafting
     def test_qs_drafts_and_the_value_is_worked_out_by_the_server(self):
         d = wo.create_draft(self.as_("qs"), self.body(items=[{"basis": "prw", "sub_head_id": self.col, "quantity": "500.5", "rate": "310.25", "amount": 1},
-                                                             {"basis": "nmr", "labour_category_id": self.carp, "quantity": 100, "rate": 950},
+                                                             {"basis": "nmr", "hours_per_day": 8, "labour_category_id": self.carp, "quantity": 100, "rate": 950},
                                                              {"basis": "nmr_ot", "labour_category_id": self.carp, "quantity": 40, "rate": 150}]))
         self.assertEqual((d["status"], d["number"], d["value"]), ("draft", None, 155280.13 + 95000 + 6000))
         self.assertEqual([(i["name"], i["unit"], i["amount"]) for i in d["items"]],
@@ -89,7 +89,7 @@ class WorkOrders(LabourCase):
         for bad in (self.body(work_head_id="nope"), self.body(vendor_id="nope"), self.body(work_head_id=other),                 # sub-head of another work head
                     self.body(items=[{"basis": "prw", "sub_head_id": self.col, "quantity": -1, "rate": 5}]),
                     self.body(items=[{"basis": "day", "sub_head_id": self.col, "quantity": 1, "rate": 5}]),
-                    self.body(items=[{"basis": "nmr", "labour_category_id": "nope", "quantity": 1, "rate": 5}]),
+                    self.body(items=[{"basis": "nmr", "hours_per_day": 8, "labour_category_id": "nope", "quantity": 1, "rate": 5}]),
                     self.body(validity_months=0), self.body(sd_pct=101), self.body(in_charge_id="qs"), self.body(wo_date="31-12-2026")):
             with self.assertRaises(RuleError):
                 wo.create_draft(qs, bad)

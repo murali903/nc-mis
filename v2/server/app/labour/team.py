@@ -95,7 +95,10 @@ def list_projects(ctx: Ctx) -> list[dict]:
 def get_project(ctx: Ctx, site_id: str) -> dict:
     a = acc.load(ctx)
     acc.need(a, scope.PROJECT_VIEW, site_id, "see this project")
-    return _project(ctx, _site(ctx, site_id), _team(ctx, site_id))
+    out = _project(ctx, _site(ctx, site_id), _team(ctx, site_id))
+    from . import work_orders                       # imported here: work_orders imports this module
+    out["work_orders"] = [w for w in work_orders.list_work_orders(ctx)["work_orders"] if w["site_id"] == out["id"]]
+    return out
 
 
 def people(ctx: Ctx) -> dict:

@@ -85,7 +85,8 @@ def active_work_orders(ctx: Ctx, site_id: str, on: dt.date | None = None) -> lis
                                 WHERE w.site_id=? AND w.company_id=? AND w.status='active' ORDER BY lower(v.name), w.number""", (site_id, ctx.company_id))
     on_team = {r["member_id"] for r in db.rows(ctx.conn, "SELECT member_id FROM lb_project_members WHERE site_id=? AND role='site_engineer' AND active=1", (site_id,))}
     for w in rows:
-        items = db.rows(ctx.conn, "SELECT basis, labour_category_id FROM lb_wo_items WHERE revision_id=? AND basis<>'prw'", (w["current_revision_id"],))
+        items = db.rows(ctx.conn, "SELECT basis, labour_category_id, hours_per_day FROM lb_wo_items WHERE revision_id=? AND basis<>'prw'", (w["current_revision_id"],))
+        w["nmr_hours"] = {i["labour_category_id"]: i["hours_per_day"] for i in items if i["basis"] == ws.NMR and i["hours_per_day"]}
         w["nmr_categories"] = [i["labour_category_id"] for i in items if i["basis"] == ws.NMR]
         w["ot_categories"] = [i["labour_category_id"] for i in items if i["basis"] == ws.NMR_OT]
         w["engineers"] = [r["member_id"] for r in db.rows(ctx.conn, "SELECT member_id FROM lb_wo_engineers WHERE wo_id=? AND removed_at IS NULL ORDER BY assigned_at", (w["id"],))
