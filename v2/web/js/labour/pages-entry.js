@@ -47,9 +47,9 @@ async function entry({ site, day, query }) {
       m.on_behalf ? h('div', { class: 'callout info', style: 'margin:12px 0 0' }, icon('info'), h('div', null, h('b', null, 'Filling on behalf of ' + m.engineer.name + '. '), 'Both names are kept on each entry.')) : null);
     const notes = [
       m.status === 'no_work' ? h('div', { class: 'callout info' }, icon('info'), h('div', null, h('b', null, 'No-work day: ' + (m.no_work_reason_name || '') + '. '), m.no_work_note || '', ' Nothing is entered for this date.')) : null,
-      m.status === 'approved' ? h('div', { class: 'callout info' }, icon('info'), h('div', null, h('b', null, 'This day is approved and locked. '), m.shown_status === 'revision_pending' ? 'A revision is waiting for approval.' : (m.revision_no >= 2 ? 'It has been revised twice and is closed for good.' : 'A change now needs a revision: use Revise on the vendor.'))) : null];
+      m.status === 'approved' ? h('div', { class: 'callout info' }, icon('info'), h('div', null, h('b', null, 'This day is approved and locked. '), m.locked_by_payment ? 'It is inside an approved weekly payment list, so it can no longer be revised. A correction is made as an adjustment in next week\'s list.' : m.shown_status === 'revision_pending' ? 'A revision is waiting for approval.' : (m.revision_no >= 2 ? 'It has been revised twice and is closed for good.' : 'A change now needs a revision: use Revise on the vendor.'))) : null];
     const ownScreenOfManager = m.can_fill_on_behalf && !m.on_behalf;      // a PM or QS enters only on behalf of an engineer
-    const canRevise = m.status === 'approved' && m.shown_status !== 'revision_pending' && m.revision_no < 2;
+    const canRevise = m.status === 'approved' && m.shown_status !== 'revision_pending' && m.revision_no < 2 && !m.locked_by_payment;
     m.can_revise = canRevise;
     const cards = m.work_orders.map((w) => orderCard(m, w, locked, () => refresh()));
     const prov = m.provisional.map((p) => h('div', { class: 'card', style: 'padding:14px 16px;margin-bottom:12px' },

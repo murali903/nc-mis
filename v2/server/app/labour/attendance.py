@@ -396,7 +396,7 @@ def day_summary(ctx: Ctx, site_id: str, day: dt.date) -> dict:
     return {"day": day.isoformat(), "status": row["status"] if row else None, "shown_status": shown, "status_name": ds.status_name(shown, row["revision_no"] if row else 0),
             "revision_no": row["revision_no"] if row else 0,
             "no_work_reason": row["no_work_reason"] if row else None, "no_work_reason_name": ds.NO_WORK_REASONS.get(row["no_work_reason"]) if row and row["no_work_reason"] else None,
-            "no_work_note": row["no_work_note"] if row else None}
+            "no_work_note": row["no_work_note"] if row else None, "locked_by_payment": bool(row and row["locked_by_list_id"])}
 
 
 # ------------------------------------------------------------------ what a person sees for a day
