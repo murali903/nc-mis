@@ -70,7 +70,7 @@ def need(access: Access, action: str, site_id: Optional[str] = None, what: str =
 MONEY_KEYS = frozenset({
     "rate", "amount", "value", "total", "subtotal", "wo_value", "weekly_advance_per_person", "sd_pct",
     "tds_rate", "gst_rate", "wo_limit", "wo_unlimited", "budget", "recommended_amount", "actual_amount",
-    "advance_outstanding", "paid_to_date", "net_payable",
+    "advance_outstanding", "paid_to_date", "net_payable", "rate_per_person", "paid_amount", "recovered_amount", "committed", "list_total",
 })
 BANK_KEYS = frozenset({"bank_account_name", "bank_account_no", "bank_ifsc", "bank_name"})
 

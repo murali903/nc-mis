@@ -13,6 +13,7 @@ NOT_MONEY = {
     "wo_unlimited",          # on the list already; kept here only to show the pattern
     "validity_months",       # months, not rupees
     "bill_id", "locked_by_bill_id",     # a link to a bill, no amount
+    "advance_id",            # a link from a payment row to its advance, no amount
 }
 
 

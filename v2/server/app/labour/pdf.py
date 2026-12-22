@@ -14,7 +14,7 @@ from ..core import Ctx, Forbidden
 from ..domain.model import RuleError
 from ..pdfdocs import P, W, fdate, inr, num, rupees_in_words
 from . import access as acc
-from . import attendance, dlr, work_orders
+from . import attendance, dlr, payments, work_orders
 from .rules import scope
 from .rules import wo_state as ws
 
@@ -149,3 +149,73 @@ def dlr_pdf(ctx: Ctx, site_id, day) -> tuple[bytes, str]:
                                  [["R%d" % v["revision_no"], v["vendor"], v["reason"], v["entered_by_name"] or "", "%s, %s" % (v["decided_by_name"] or "", pdfdocs.fdatetime(v["decided_at"]))] for v in done],
                                  [18 * mm, 36 * mm, W - 18 * mm - 36 * mm - 36 * mm - 50 * mm, 36 * mm, 50 * mm])]
     return pdfdocs._build("Daily labour report %s %s" % (site["code"], d.isoformat()), story, pdfdocs._stamp()), "DLR-%s-%s" % (site["code"], d.isoformat())
+
+
+# ------------------------------------------------------------------ the weekly payment list, for Accounts
+def _payment_rows(ctx: Ctx, list_id) -> tuple[dict, bool, dict]:
+    """The list, whether this person may be given bank details, and the bank details by vendor."""
+    a = acc.load(ctx)
+    d = payments.get_list(ctx, list_id)                      # checks the caller may see it
+    if d["status"] != "approved":
+        raise RuleError("The payment list is printed after its final approval")
+    bank = {}
+    if a.sees_bank_details():
+        for v in db.rows(ctx.conn, "SELECT id, bank_account_name, bank_account_no, bank_ifsc, bank_name FROM lb_vendors WHERE company_id=?", (ctx.company_id,)):
+            bank[v["id"]] = v
+    return d, a.sees_bank_details(), bank
+
+
+def payment_list_pdf(ctx: Ctx, list_id) -> tuple[bytes, str]:
+    d, with_bank, bank = _payment_rows(ctx, list_id)
+    co = pdfdocs._company(ctx)
+    story = [pdfdocs._po_header(co, pdfdocs._site_office(ctx.conn, d["site_id"])), P("WEEKLY LABOUR PAYMENT LIST", "title"),
+             pdfdocs._pair(pdfdocs._box("List", [("Number", d["number"]), ("Project", "%s (%s)" % (d["project_name"], d["project_code"])),
+                                                 ("Period", "%s to %s" % (fdate(d["period_from"]), fdate(d["period_to"])))], W / 2 - 2 * mm),
+                           pdfdocs._box("Approved", [("Prepared by", d["created_by_name"] or ""), ("Project manager", "%s, %s" % (d["pm_approved_by_name"] or "", pdfdocs.fdatetime(d["pm_approved_at"]))),
+                                                     ("Final approval", "%s, %s" % (d["approved_by_name"] or "", pdfdocs.fdatetime(d["approved_at"])))], W / 2 - 2 * mm)), Spacer(1, 3 * mm)]
+    rows = []
+    for r in d["rows"]:
+        b = bank.get(r["vendor_id"]) or {}
+        pay_to = "\n".join(x for x in (b.get("bank_account_name"), b.get("bank_account_no"), " ".join(x for x in (b.get("bank_ifsc"), b.get("bank_name")) if x)) if x) if with_bank else ""
+        rows.append([r["payment_ref"], "%s\n%s · %s" % (r["vendor"], r["work_head"], r["number"]), num(r["man_days"]), inr(r["recommended_amount"]),
+                     "On hold" if r["hold"] else inr(r["payable"]), (pay_to or ("Bank details not set" if with_bank else "")) + ("\n" + (r["hold_reason"] or r["remarks"]) if (r["hold_reason"] or r["remarks"]) else "")])
+    last = "Pay to / remarks" if with_bank else "Remarks"
+    story += [pdfdocs._table([("Payment ref", False), ("Vendor and work order", False), ("Man-days", True), ("Recommended (Rs.)", True), ("To pay (Rs.)", True), (last, False)], rows,
+                             [28 * mm, 46 * mm, 16 * mm, 24 * mm, 24 * mm, W - 138 * mm]), Spacer(1, 2 * mm),
+              P("Total to pay: Rs. %s" % inr(d["list_total"]), "bold"), P("In words: " + rupees_in_words(d["list_total"]), "body"), Spacer(1, 2 * mm),
+              P("Every amount on this list is an advance against the vendor's work order and is recovered from its bills. Quote the payment reference in the bank narration.", "small")]
+    return pdfdocs._build("Weekly payment list " + d["number"], story, pdfdocs._stamp()), "Payment-list-" + d["number"].replace("/", "-")
+
+
+def payment_list_xlsx(ctx: Ctx, list_id) -> tuple[bytes, str]:
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    d, with_bank, bank = _payment_rows(ctx, list_id)
+    wb = Workbook()
+    sh = wb.active
+    sh.title = "Payment list"
+    sh.append(["Weekly labour payment list %s" % d["number"]]); sh["A1"].font = Font(bold=True, size=13)
+    sh.append(["Project", "%s (%s)" % (d["project_name"], d["project_code"]), "", "Period", "%s to %s" % (d["period_from"], d["period_to"])])
+    sh.append(["Final approval", d["approved_by_name"], "", "Approved on", (d["approved_at"] or "")[:10]]); sh.append([])
+    head = ["Payment ref", "Vendor code", "Vendor", "Work order", "Work head", "Man-days", "Persons", "Rate per person", "Recommended", "To pay", "Hold", "Remarks"]
+    if with_bank:
+        head += ["Account holder", "Account number", "IFSC", "Bank"]
+    sh.append(head)
+    for c in sh[5]:
+        c.font = Font(bold=True)
+    for r in d["rows"]:
+        line = [r["payment_ref"], r["vendor_code"], r["vendor"], r["number"], r["work_head"], r["man_days"], r["persons"], r["rate_per_person"], r["recommended_amount"], r["payable"],
+                "Hold" if r["hold"] else "", r["hold_reason"] or r["remarks"] or ""]
+        if with_bank:
+            b = bank.get(r["vendor_id"]) or {}
+            line += [b.get("bank_account_name") or "", b.get("bank_account_no") or "", b.get("bank_ifsc") or "", b.get("bank_name") or ""]
+        sh.append(line)
+    sh.append(["Total", "", "", "", "", "", "", "", "", d["list_total"]])
+    for c in sh[sh.max_row]:
+        c.font = Font(bold=True)
+    for col, w in zip("ABCDEFGHIJKLMNOP", (20, 12, 28, 16, 18, 10, 9, 14, 14, 14, 8, 30, 24, 20, 14, 22)):
+        sh.column_dimensions[col].width = w
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue(), "Payment-list-" + d["number"].replace("/", "-")

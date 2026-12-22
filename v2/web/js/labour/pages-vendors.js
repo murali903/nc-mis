@@ -60,7 +60,10 @@ async function vendorsPage() {
           h('td', null, h('strong', null, w.number || 'Draft')), h('td', null, w.project_code), h('td', null, w.work_head), h('td', { class: 'num' }, w.value == null ? '' : inr(w.value)), h('td', null, w.status_name))))))
           : h('p', { class: 'muted' }, 'No work orders yet.'),
         h('h4', { style: 'margin:18px 0 8px' }, 'Projects'), (d.sites || []).length ? h('div', { class: 'chips' }, d.sites.map((s) => h('span', { class: 'chip' }, s.code))) : h('p', { class: 'muted' }, 'Not working on any project yet.'),
-        h('h4', { style: 'margin:18px 0 8px' }, 'Payments'), h('p', { class: 'muted' }, 'Payments to this vendor will be listed here once the weekly payment list is in use.'));
+        h('h4', { style: 'margin:18px 0 8px' }, 'Payments (' + (d.payments || []).length + ')'),
+        (d.payments || []).length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('tbody', null, d.payments.map((a) => h('tr', null, h('td', null, h('strong', null, a.reference)), h('td', null, a.number),
+          h('td', { class: 'num' }, inr(a.paid_amount == null ? a.amount : a.paid_amount)), h('td', null, a.status === 'paid' ? 'Paid ' + a.pay_date : 'Approved, to be paid'))))))
+          : h('p', { class: 'muted' }, 'No payments to this vendor yet.'));
     }).catch(() => {});
     let acc = null;
     if (v) {

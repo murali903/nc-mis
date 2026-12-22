@@ -1,6 +1,7 @@
 // Work orders: the list, the form (new and edit a draft) and one work order with its actions.
 import { h, mount, GET, POST, PUT, DEL, run, toast, icon, inr, num, fdate, session, modal, field, select, section, pageHead, kv, empty, listTable,
   askRemarks, confirmBox, timelineView } from '../lib.js';
+import { ledgerCard } from './pages-pay.js';
 
 // 'new' is listed before ':id' so it is not taken for an id
 export const woRoutes = [['/labour/work-orders', list], ['/labour/work-orders/new', form], ['/labour/work-orders/:id', one], ['/labour/work-orders/:id/edit', form]];
@@ -96,8 +97,11 @@ async function one({ id }) {
       section('Items', w.items.length ? listTable({ columns: itemCols, rows: w.items, searchKeys: [] }) : empty('No items yet', 'Add piece rate or manpower items before submitting.')),
       section('Site engineers', h('p', { class: 'muted' }, 'They enter the daily labour count for this work order, each for their own area.'),
         w.engineers.length ? h('div', { class: 'chips' }, w.engineers.map((e) => h('span', { class: 'chip' }, e.name))) : h('p', { class: 'muted' }, 'Nobody assigned yet.')),
-      section('History', timelineView(w.history)));
+      ledgerBox, section('History', timelineView(w.history)));
+    const fillLedger = () => ledgerCard(w, fillLedger).then((c) => mount(ledgerBox, c)).catch(() => {});
+    if (w.number && (w.status === 'active' || w.status === 'closed')) fillLedger();
   };
+  const ledgerBox = h('div');
   draw(await GET('/labour/work-orders/' + id));
   return view;
 }

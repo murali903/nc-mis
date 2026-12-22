@@ -424,6 +424,9 @@ existing `{detail: "..."}` shape. This list is updated as endpoints are built.
 | Status board | **built:** `GET /projects/{site}/days/{date}/board`, `POST .../remind` (`{member_id}`), `POST .../mark-absent` (`{member_id, absent}`) |
 | DLR | **built:** `GET /projects/{site}/days/{date}/dlr` (the report, with what the caller may do), `POST .../confirm`, `POST .../unconfirm`, `POST /revisions` (`{entry_id, reason, lines, no_labour, activity_note, nmr_purpose}`), `POST /revisions/{id}/{approve, return}` (`{remarks}`, needed to return), `GET /projects/{site}/days/{date}/dlr/pdf` |
 | DLR register | **built:** `GET /dlr/waiting` (days and revisions waiting on the caller), `GET /dlr/projects?day=` (one line per project), `GET /dlr/missing` (last 14 days), `GET /projects/{site}/dlr/calendar?month=YYYY-MM`, `GET /projects/{site}/dlr/register?month=YYYY-MM` (Excel, one sheet per vendor) |
+| Weekly payments | **built:** `GET /payments` (lists, advances, what is to be paid), `GET /payments/preview/{site}` (the next period and unapproved days), `POST /payments` (`{site_id, period_to}` generate), `GET /payments/{id}`, `DELETE /payments/{id}` (discard a draft), `POST /payments/{id}/{regenerate, pm-approve, approve, return}`, `PUT /payment-rows/{id}` (`{actual_amount, remarks, hold, hold_reason}`), `GET /payments/{id}/pdf`, `GET /payments/{id}/excel` |
+| Advances | **built:** `GET /work-orders/{id}/advances` (the ledger), `POST /advances` (`{wo_id, amount, reason, needed_by}`), `POST /advances/{id}/{approve, reject, paid}` |
+| Waiting | **built:** `GET /waiting` (everything to decide: work orders, DLRs, revisions, payment lists, advances; shown on the main dashboard) |
 | Timed notices | **built:** `GET or POST /cron/{entry, board, daily}`. Answers only to `Authorization: Bearer <secret>` where the secret is the environment variable `MIS_CRON_SECRET` or `CRON_SECRET`; with neither set the address does not exist (404). Not signed-in: it is called by a scheduler, not a person |
 
 ## 7. Database migrations
@@ -459,9 +462,10 @@ Procedure, every time (Murali runs it; nothing is run against live by the develo
 | 0002 | `0002_labour_masters.sql` | work head names, work heads, sub-heads, labour categories (nine starting rows per company), vendors. Settings need no rows: defaults are in code and only changed values are stored | run on `mis_dev` on 20 Dec 2026 and checked on the preview; **not on live** |
 | 0003 | `0003_labour_work_orders.sql` | work orders, revisions, items, engineers | run on `mis_dev` on 20 Dec 2026 and checked on the preview; **not on live** |
 | 0004 | `0004_labour_attendance.sql` | attendance days, entries, lines, revisions, absences (the revisions table is used from step 6) | written 21 Dec 2026; tested on SQLite; not yet run on Postgres |
-| 0005 | `0005_labour_hours_and_trades.sql` | `lb_wo_items.hours_per_day` (8 or 12 hours in a man-day, manpower items only); twelve standard trades in `lb_work_head_names` | Written 22 Dec 2026; not run anywhere yet |
+| 0005 | `0005_labour_hours_and_trades.sql` | `lb_wo_items.hours_per_day` (8 or 12 hours in a man-day, manpower items only); twelve standard trades in `lb_work_head_names` | Run on `mis_dev` 22 Dec 2026 |
 
-## 8. Scheduler and email
+## 8. Schedu| 0006 | `0006_labour_payments.sql` | `lb_payment_lists`, `lb_payment_rows`, `lb_advances` | Written 22 Dec 2026; not run anywhere yet |
+ler and email
 
 Neither exists in the MIS today. The app is a Vercel function and has no
 background process.
@@ -511,6 +515,7 @@ In `v2/server/tests/labour/`, same style as the existing tests.
 | `test_dlr_state.py` | what a day looks like, back-date window, when an entry may change, no-work, missing assignments, revision limits (8 tests, passing) |
 | `test_attendance.py` | entering, on behalf, two engineers on one vendor, daily-wage rules, dates, no-work day, provisional vendors and attaching them, the entry screen, the board, remind, mark absent, junk input (25 tests, passing) |
 | `test_dlr.py` | who confirms, two bosses, taking a confirmation back, locking, the report's figures, provisional heading, revisions R1 and R2 then closed, returned revisions, payment-list lock, register calendar, all projects, missing DLR, Excel register, printed DLR, timed notices sent once, junk input (24 tests, passing) |
+| `test_payments.py` | recommended amount and rounding, periods, generating from approved days, row edits, PM then Managing Partner, advances and the lock on days, marking paid, the work order value limit, ad hoc advances, PDF and Excel with bank details only for some, nothing for Site Engineers, closed project, junk input (14 tests, passing) |
 | `test_web_links_labour.py` | every labour link has a page; no labour address outside the module folder (4 tests, passing) |
 | `test_journeys_labour.py` | end to end through the API on a fresh database |
 | `test_existing_untouched.py` | the existing endpoints answer the same with the module installed and not installed |
@@ -593,6 +598,15 @@ this branch, a draft pull request (never merged without discussion) is the route
 | T47 | 21 Dec 2026 | A no-work day can be marked up to 14 days back, so an old "Missing DLR" can be closed. | T41 |
 | T48 | 22 Dec 2026 | Murali's review notes: (1) twelve standard trades are loaded and a new trade can be typed while adding a vendor; (2) the menu item is "Projects", not "Labour projects", and a project page lists its work orders; (3) every manpower line on a work order says whether one man-day is 8 or 12 hours (`lb_wo_items.hours_per_day`, migration 0005), printed on the work order and shown on the entry screen; (4) labour work orders, DLR confirmations and revisions waiting on a person appear on the main dashboard and "My approvals" (`GET /labour/waiting`, shown by a small hook in `pages-home.js` and `app.js`); (5) a vendor opens with its work orders and projects, and a place for payments. | Review of 22 Dec |
 | T49 | 22 Dec 2026 | Touch points on shared code are now: `app/main.py` (register the router), `web/js/app.js` (import, routes, menu, status load, approvals badge), `web/js/pages-home.js` (labour rows in "Awaiting your decision" and "My approvals"), `web/css/app.css` (entry grid, Samanvitha), `requirements.txt`. | Kept in one list |
+| T50 | 22 Dec 2026 | Weekly payment lists and advances (requirements section 7) built ahead of the original Phase 1 limit, at Murali's request. Server: `payments.py`, `rules/payments.py`, list PDF and Excel in `pdf.py`; screens: `pages-pay.js`; tables: migration 0006. | Section 7 |
+| T51 | 22 Dec 2026 | A list counts man-days of approved days only. Days in the period that have labour but are not approved are listed as a warning and left out; regenerating the draft picks them up once approved. | PRD: "Man-days this week: confirmed attendance", and "warns if any day is not yet approved" |
+| T52 | 22 Dec 2026 | Approval of a weekly list is PM, then Managing Partner, as the requirements say, not the reporting line with limits used for work orders. An ad hoc advance: PM asks, Managing Partner decides. | Section 7 names both steps |
+| T53 | 22 Dec 2026 | One list at a time per project: the next cannot be generated until the last is finally approved. The first list starts on the first day with labour; each later one the day after the last ended, to the end of that payment week or today. | PRD: periods never overlap and never leave a gap |
+| T54 | 22 Dec 2026 | Nothing is approved that would take a work order's payments above its value. "Payments" counts paid advances and advances approved but not yet paid, plus the new one. | PRD blocks on "total paid"; approved-unpaid is counted too, or two approvals in a row could pass the value |
+| T55 | 22 Dec 2026 | Until the Tally import (section 9) exists, Accounts marks an advance paid by hand with date, reference and amount (not more than approved). Until RA bills (section 8) exist, recovered stays 0 and "weeks since last bill" is counted from the work order's start date. | Those sections are not built |
+| T56 | 22 Dec 2026 | Final approval of a list locks the days of its period: no revision of those DLRs afterwards (`lb_attendance_days.locked_by_list_id`, there since 0004). | PRD 6, confirmation and locking, point 4 |
+| T57 | 22 Dec 2026 | The list PDF and Excel are made only after final approval. Vendor bank details are in them only for Accounts and the Managing Partner. A Site Engineer has no payment right at all. | PRD 7 step 4; bank visibility as elsewhere |
+| T58 | 22 Dec 2026 | Test data: `v2/db/dev/labour_dummy_15_days.sql` fills 15 days of approved labour on GCB in a test schema (it refuses to run on `mis`); `remove_labour_dummy.sql` takes it out. Not a migration and not deployed. | For demonstrations |
 | T6 | 20 Dec 2026 | Migration files are written for Postgres and applied to SQLite for tests by `labour/schema.py`, which skips `pg-only` blocks and handles `ADD/DROP COLUMN IF [NOT] EXISTS`. Each file refuses to run in a schema that has no `sites` and `members` tables. | One set of files for live and tests; a script can never create the tables in the wrong schema |
 
 ### Open points

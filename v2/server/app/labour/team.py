@@ -71,7 +71,7 @@ def status(ctx: Ctx) -> dict:
         "projects": [{"site_id": sid, "code": sites[sid]["code"], "name": sites[sid]["name"], "role": role,
                       "role_name": scope.ROLE_NAMES[role]} for sid, role in a.project_roles.items() if sid in sites],
         "can": {"setup": a.can(scope.SETUP), "see_projects": a.can(scope.PROJECT_VIEW), "see_vendors": a.can(scope.VENDOR_VIEW),
-                "see_masters": a.can(scope.MASTERS_VIEW), "enter": a.can(scope.ENTRY_ENTER), "board": a.can(scope.DLR_VIEW)},
+                "see_masters": a.can(scope.MASTERS_VIEW), "enter": a.can(scope.ENTRY_ENTER), "board": a.can(scope.DLR_VIEW), "pay": a.can(scope.PAY_VIEW)},
         "today": core.today().isoformat(),
     }
 

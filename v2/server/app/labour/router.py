@@ -14,7 +14,7 @@ from fastapi.responses import Response
 
 from .. import db
 from ..core import NotFound
-from . import access, attendance, dlr, inbox, masters, pdf, register as reg, reminders, sheets, team, vendors, work_orders
+from . import access, attendance, dlr, inbox, masters, payments, pdf, register as reg, reminders, sheets, team, vendors, work_orders
 
 PREFIX = "/api/labour"
 
@@ -280,6 +280,73 @@ def register(app: FastAPI, app_read, app_write) -> None:
         blob, name = read(request, lambda ctx: reg.monthly_xlsx(ctx, site_id, month))
         return Response(content=blob, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={
             "Content-Disposition": 'attachment; filename="%s.xlsx"' % name, "Cache-Control": "no-store"})
+
+    # ------------------------------------------------------------------ weekly payment lists and advances
+    @app.get(PREFIX + "/payments")
+    def labour_payments(request: Request):
+        return read(request, payments.list_lists)
+
+    @app.get(PREFIX + "/payments/preview/{site_id}")
+    def labour_payment_preview(site_id: str, request: Request):
+        return read(request, lambda ctx: payments.preview(ctx, site_id))
+
+    @app.post(PREFIX + "/payments")
+    def labour_payment_generate(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: payments.generate(ctx, data))
+
+    @app.get(PREFIX + "/payments/{list_id}")
+    def labour_payment_list(list_id: str, request: Request):
+        return read(request, lambda ctx: payments.get_list(ctx, list_id))
+
+    @app.delete(PREFIX + "/payments/{list_id}")
+    def labour_payment_discard(list_id: str, request: Request):
+        return write(request, lambda ctx: payments.discard(ctx, list_id))
+
+    pay_actions = {
+        "regenerate": lambda ctx, i, d: payments.regenerate(ctx, i),
+        "pm-approve": lambda ctx, i, d: payments.pm_approve(ctx, i),
+        "approve": lambda ctx, i, d: payments.final_approve(ctx, i),
+        "return": lambda ctx, i, d: payments.send_back(ctx, i, d.get("remarks")),
+    }
+
+    @app.post(PREFIX + "/payments/{list_id}/{action}")
+    def labour_payment_action(list_id: str, action: str, request: Request, data: dict = Body(default={})):
+        act = pay_actions.get(action)
+        if not act:
+            raise NotFound("Unknown action")
+        return write(request, lambda ctx: act(ctx, list_id, data))
+
+    @app.put(PREFIX + "/payment-rows/{row_id}")
+    def labour_payment_row(row_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: payments.update_row(ctx, row_id, data))
+
+    @app.get(PREFIX + "/payments/{list_id}/pdf")
+    def labour_payment_pdf(list_id: str, request: Request, download: int = 0):
+        blob, name = read(request, lambda ctx: pdf.payment_list_pdf(ctx, list_id))
+        return Response(content=blob, media_type="application/pdf", headers={
+            "Content-Disposition": '%s; filename="%s.pdf"' % ("attachment" if download else "inline", name), "Cache-Control": "no-store"})
+
+    @app.get(PREFIX + "/payments/{list_id}/excel")
+    def labour_payment_excel(list_id: str, request: Request):
+        blob, name = read(request, lambda ctx: pdf.payment_list_xlsx(ctx, list_id))
+        return Response(content=blob, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={
+            "Content-Disposition": 'attachment; filename="%s.xlsx"' % name, "Cache-Control": "no-store"})
+
+    @app.get(PREFIX + "/work-orders/{wo_id}/advances")
+    def labour_advance_ledger(wo_id: str, request: Request):
+        return read(request, lambda ctx: payments.ledger(ctx, wo_id))
+
+    @app.post(PREFIX + "/advances")
+    def labour_advance_request(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: payments.request_advance(ctx, data))
+
+    @app.post(PREFIX + "/advances/{advance_id}/{action}")
+    def labour_advance_action(advance_id: str, action: str, request: Request, data: dict = Body(default={})):
+        if action not in ("approve", "reject", "paid"):
+            raise NotFound("Unknown action")
+        if action == "paid":
+            return write(request, lambda ctx: payments.mark_paid(ctx, advance_id, data))
+        return write(request, lambda ctx: payments.decide_advance(ctx, advance_id, action == "approve", data.get("remarks")))
 
     # ------------------------------------------------------------------ timed notices (called by a scheduler, not by a person)
     def labour_cron(job: str, request: Request):
