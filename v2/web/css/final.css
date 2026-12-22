@@ -317,3 +317,14 @@ small, .cell-sub, .muted.small { font-size: 12px; }
 .period-custom { display: inline-flex; align-items: center; gap: 6px; }
 .period input[type=date] { height: 32px; width: auto; padding: 0 8px; }
 .period-bar { border: 1px solid var(--border); border-radius: 3px; margin: 0 0 14px; background: #fcfbfa; }
+
+/* Phones: let the top bar shrink, so the bell and the account button stay on screen.
+   The logo makes way first; a long page title is cut with an ellipsis (the heading below repeats it). */
+@media (max-width: 520px) {
+  .top { padding: 0 10px; gap: 6px; }
+  .top > img { display: none; }
+  .top .crumbs { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .top .grow { display: none; }
+  .top .search-box { flex: 1 1 0; min-width: 40px; }
+  .top > button { flex-shrink: 0; }
+}
