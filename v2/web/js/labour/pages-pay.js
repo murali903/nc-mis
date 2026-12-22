@@ -130,13 +130,14 @@ async function one({ id }) {
     };
     const columns = [
       { key: 'vendor', label: 'Vendor', render: (r) => [h('strong', null, r.vendor), h('div', { class: 'muted small' }, r.work_head + ' · ' + r.number)] },
-      { key: 'man_days', label: 'Man-days', cls: 'num', render: (r) => n(r.man_days) }, { key: 'persons', label: 'Persons', cls: 'num', render: (r) => n(r.persons) },
-      { key: 'rate_per_person', label: 'Rate', cls: 'num', render: (r) => inr(r.rate_per_person) }, { key: 'recommended_amount', label: 'Recommended', cls: 'num', render: (r) => inr(r.recommended_amount) },
+      { key: 'man_days', label: 'Man-days', cls: 'num', render: (r) => [n(r.man_days), h('div', { class: 'muted small' }, n(r.persons) + ' persons x ' + inr(r.rate_per_person))] },
+      { key: 'recommended_amount', label: 'Recommended', cls: 'num', render: (r) => inr(r.recommended_amount) },
       { key: 'payable', label: 'To pay', cls: 'num', render: (r) => [r.hold ? h('span', { class: 'badge warn' }, 'Hold') : h('strong', null, inr(r.payable)),
         r.hold_reason || r.remarks ? h('div', { class: 'muted small' }, r.hold_reason || r.remarks) : null] },
-      { key: 'advance_outstanding', label: 'Advance outstanding', cls: 'num', render: (r) => inr(r.advance_outstanding) },
-      { key: 'weeks_since_bill', label: 'Weeks, no bill', cls: 'num', render: (r) => (r.weeks_since_bill == null ? '' : h('span', { class: r.bill_warning ? 'badge danger' : '' }, String(r.weeks_since_bill))) },
-      { key: 'paid_pct', label: 'Paid / value', cls: 'num', render: (r) => [h('span', { class: r.paid_warning ? 'badge danger' : '' }, (r.paid_pct == null ? '0' : r.paid_pct) + '%'), h('div', { class: 'muted small' }, inr(r.paid_to_date) + ' of ' + inr(r.wo_value))] },
+      { key: 'advance_outstanding', label: 'Exposure', sortable: false, render: (r) => h('div', { class: 'small' },
+        h('div', null, 'Advance outstanding ' + inr(r.advance_outstanding)),
+        h('div', null, 'Paid ', h('span', { class: r.paid_warning ? 'badge danger' : '' }, (r.paid_pct == null ? '0' : r.paid_pct) + '%'), ' of ' + inr(r.wo_value)),
+        r.weeks_since_bill == null ? null : h('div', null, h('span', { class: r.bill_warning ? 'badge danger' : '' }, r.weeks_since_bill + ' weeks'), ' without a bill')) },
       p.status === 'approved' ? { key: 'pay_status_name', label: 'Payment', render: (r) => (r.pay_status ? [h('span', { class: 'badge ' + (ADV_TONE[r.pay_status] || 'neutral') }, r.pay_status_name),
         r.pay_status === 'paid' ? h('div', { class: 'muted small' }, fdate(r.pay_date) + ' · ' + r.pay_ref) : h('div', { class: 'muted small' }, r.payment_ref)] : (r.pay_status_name || '')) } : null,
       edit ? { key: 'edit', label: '', sortable: false, render: (r) => h('button', { class: 'btn sm', onclick: (e) => { e.stopPropagation(); rowEdit(r); } }, 'Change') } : null].filter(Boolean);
