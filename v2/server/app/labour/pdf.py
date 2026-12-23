@@ -14,7 +14,7 @@ from ..core import Ctx, Forbidden
 from ..domain.model import RuleError
 from ..pdfdocs import P, W, fdate, inr, num, rupees_in_words
 from . import access as acc
-from . import attendance, dlr, payments, work_orders
+from . import attendance, bills, dlr, payments, work_orders
 from .rules import scope
 from .rules import wo_state as ws
 
@@ -219,3 +219,48 @@ def payment_list_xlsx(ctx: Ctx, list_id) -> tuple[bytes, str]:
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue(), "Payment-list-" + d["number"].replace("/", "-")
+
+
+# ------------------------------------------------------------------ the RA bill, for the vendor's signature
+def bill_pdf(ctx: Ctx, bill_id) -> tuple[bytes, str]:
+    d = bills.get_bill(ctx, bill_id)                          # checks the caller may see it
+    co = pdfdocs._company(ctx)
+    c, pos = d["computation"], d["position"]
+    story = [pdfdocs._po_header(co, pdfdocs._site_office(ctx.conn, d["site_id"])), P("RUNNING ACCOUNT BILL" + (" (FINAL)" if d["is_final"] else ""), "title")]
+    if d["status"] != "approved":
+        story += [P("%s: not an approved bill" % d["status_name"].upper(), "bold"), Spacer(1, 2 * mm)]
+    story += [pdfdocs._pair(pdfdocs._box("Bill", [("Number", d["number"]), ("Date", fdate(d["doc_date"])), ("Period", "%s to %s" % (fdate(d["period_from"]), fdate(d["period_to"]))),
+                                                  ("Project", "%s (%s)" % (d["project_name"], d["project_code"]))], W / 2 - 2 * mm),
+                            pdfdocs._box("Vendor", [("Name", "%s (%s)" % (d["vendor"], d["vendor_code"])), ("Work order", d["wo_number"]),
+                                                    ("Vendor invoice", " ".join(x for x in (d["vendor_invoice_no"], fdate(d["vendor_invoice_date"]) if d["vendor_invoice_date"] else None) if x))], W / 2 - 2 * mm)),
+              Spacer(1, 3 * mm), P("PART A: WORK ORDER ITEMS", "label")]
+    head = [("Item", False), ("Unit", False), ("Rate", True), ("Till previous", True), ("This bill", True), ("Cumulative", True), ("Amount this bill", True)]
+    widths = [W - 14 * mm - 22 * mm - 3 * 22 * mm - 30 * mm, 14 * mm, 22 * mm, 22 * mm, 22 * mm, 22 * mm, 30 * mm]
+    story.append(pdfdocs._table(head, [[ln["description"], ln["unit"] or "", inr(ln["rate"]), num(ln["previous_quantity"]), num(ln["quantity"]), num(ln["cumulative_quantity"]), inr(ln["amount"])]
+                                       for ln in d["lines"]], widths))
+    for title, rows in (("PART B: EXTRA ITEMS", d["extras"]), ("PART C: RATE DIFFERENCE", d["rate_differences"])):
+        if rows:
+            story += [Spacer(1, 3 * mm), P(title, "label"),
+                      pdfdocs._table([("Item", False), ("Unit", False), ("Quantity", True), ("Rate", True), ("Amount", True)],
+                                     [["%s\n%s" % (x["description"], x["note"] or ""), x["unit"] or "", num(x["quantity"]), inr(x["rate"]), inr(x["amount"])] for x in rows],
+                                     [W - 16 * mm - 24 * mm - 26 * mm - 30 * mm, 16 * mm, 24 * mm, 26 * mm, 30 * mm])]
+    comp = [["A", "Gross value of work this bill", inr(c["gross_amount"])], ["B", "GST %s%%" % num(c["gst_rate"]), inr(c["gst_amount"])], ["C", "Bill total (A + B)", inr(c["bill_total"])],
+            ["D", "Security deposit retained %s%%" % num(c["sd_pct"]), inr(c["sd_amount"])], ["E", "TDS %s%%" % num(c["tds_rate"]), inr(c["tds_amount"])],
+            ["F", "Advance recovered", inr(c["recovery_amount"])], ["G", "Debit recoveries", inr(c["debit_amount"])]]
+    net_label = "Recoverable from the vendor" if c["net_payable"] < 0 else "Net payable (C - D - E - F - G)"
+    story += [Spacer(1, 3 * mm), P("BILL COMPUTATION", "label"),
+              pdfdocs._table([("", False), ("", False), ("Rs.", True)], comp + [["", net_label, inr(abs(c["net_payable"]))]], [10 * mm, W - 10 * mm - 36 * mm, 36 * mm]),
+              P("In words: " + rupees_in_words(abs(c["net_payable"])), "body")]
+    if d["debits"]:
+        story += [Spacer(1, 2 * mm), P("DEBITS", "label"),
+                  pdfdocs._table([("Category", False), ("Remark", False), ("Amount", True)], [[x["category_name"], x["note"], inr(x["amount"])] for x in d["debits"]], [40 * mm, W - 70 * mm, 30 * mm])]
+    story += [Spacer(1, 3 * mm),
+              pdfdocs._pair(pdfdocs._box("Work done on this work order", [("Till previous bill", "Rs. " + inr(pos["work_previous"])), ("This bill", "Rs. " + inr(pos["work_this"])),
+                                                                          ("Cumulative", "Rs. " + inr(pos["work_cumulative"]))], W / 2 - 2 * mm),
+                            pdfdocs._box("Advance and security deposit", [("Advance outstanding after this bill", "Rs. " + inr(pos["advance_after"])), ("SD held to date", "Rs. " + inr(pos["sd_held"])),
+                                                                          ("SD released", "Rs. " + inr(pos["sd_released"])), ("SD outstanding", "Rs. " + inr(pos["sd_outstanding"]))], W / 2 - 2 * mm)),
+              Spacer(1, 10 * mm),
+              pdfdocs._pair(pdfdocs._box("For %s" % co["name"], [("Prepared by", d["submitted_by_name"] or d["created_by_name"] or ""), ("Certified by", d["certified_by_name"] or ""),
+                                                                 ("Approved by", ("%s, %s" % (d["approved_by_name"], pdfdocs.fdatetime(d["approved_at"]))) if d["status"] == "approved" else "Not approved yet")], W / 2 - 2 * mm),
+                            pdfdocs._box("Accepted by the vendor", [("Name", " "), ("Signature and date", " \n ")], W / 2 - 2 * mm))]
+    return pdfdocs._build("RA bill " + d["number"], story, pdfdocs._stamp()), "RA-bill-" + d["number"].replace("/", "-")

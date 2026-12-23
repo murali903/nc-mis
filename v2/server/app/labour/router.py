@@ -14,7 +14,7 @@ from fastapi.responses import Response
 
 from .. import db
 from ..core import NotFound
-from . import access, attendance, dlr, inbox, masters, payments, pdf, register as reg, reminders, sheets, team, vendors, work_orders
+from . import access, attendance, bills, dlr, inbox, masters, payments, wo_revisions, pdf, register as reg, reminders, sheets, team, vendors, work_orders
 
 PREFIX = "/api/labour"
 
@@ -175,6 +175,10 @@ def register(app: FastAPI, app_read, app_write) -> None:
         "take-over": lambda ctx, wo_id, d: work_orders.take_over(ctx, wo_id, d.get("remarks")),
         "cancel": lambda ctx, wo_id, d: work_orders.cancel(ctx, wo_id, d.get("remarks")),
         "attach-provisional": lambda ctx, wo_id, d: attendance.attach_provisional(ctx, wo_id),
+        "revision-submit": lambda ctx, wo_id, d: wo_revisions.submit(ctx, wo_id),
+        "revision-approve": lambda ctx, wo_id, d: wo_revisions.approve(ctx, wo_id, d.get("remarks")),
+        "revision-return": lambda ctx, wo_id, d: wo_revisions.send_back(ctx, wo_id, d.get("remarks")),
+        "revision-discard": lambda ctx, wo_id, d: wo_revisions.discard(ctx, wo_id),
     }
 
     @app.post(PREFIX + "/work-orders/{wo_id}/{action}")
@@ -183,6 +187,10 @@ def register(app: FastAPI, app_read, app_write) -> None:
         if not act:
             raise NotFound("Unknown action")
         return write(request, lambda ctx: act(ctx, wo_id, data))
+
+    @app.put(PREFIX + "/work-orders/{wo_id}/revision")
+    def labour_work_order_revision(wo_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: wo_revisions.save_draft(ctx, wo_id, data))
 
     @app.put(PREFIX + "/work-orders/{wo_id}/engineers")
     def labour_work_order_engineers(wo_id: str, request: Request, data: dict = Body(...)):
@@ -347,6 +355,75 @@ def register(app: FastAPI, app_read, app_write) -> None:
         if action == "paid":
             return write(request, lambda ctx: payments.mark_paid(ctx, advance_id, data))
         return write(request, lambda ctx: payments.decide_advance(ctx, advance_id, action == "approve", data.get("remarks")))
+
+    # ------------------------------------------------------------------ RA bills and security deposit
+    @app.get(PREFIX + "/bills")
+    def labour_bills(request: Request):
+        return read(request, bills.list_bills)
+
+    @app.post(PREFIX + "/bills")
+    def labour_bill_create(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: bills.create(ctx, data))
+
+    @app.get(PREFIX + "/work-orders/{wo_id}/bills")
+    def labour_work_order_bills(wo_id: str, request: Request):
+        return read(request, lambda ctx: bills.for_work_order(ctx, wo_id))
+
+    @app.get(PREFIX + "/bills/{bill_id}")
+    def labour_bill(bill_id: str, request: Request):
+        return read(request, lambda ctx: bills.get_bill(ctx, bill_id))
+
+    @app.put(PREFIX + "/bills/{bill_id}")
+    def labour_bill_update(bill_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: bills.update(ctx, bill_id, data))
+
+    @app.delete(PREFIX + "/bills/{bill_id}")
+    def labour_bill_delete(bill_id: str, request: Request):
+        return write(request, lambda ctx: bills.delete_draft(ctx, bill_id))
+
+    bill_actions = {
+        "submit": lambda ctx, i, d: bills.submit(ctx, i),
+        "certify": lambda ctx, i, d: bills.certify(ctx, i),
+        "approve": lambda ctx, i, d: bills.approve(ctx, i),
+        "return": lambda ctx, i, d: bills.send_back(ctx, i, d.get("remarks")),
+        "paid": lambda ctx, i, d: bills.mark_paid(ctx, i, d),
+    }
+
+    @app.post(PREFIX + "/bills/{bill_id}/{action}")
+    def labour_bill_action(bill_id: str, action: str, request: Request, data: dict = Body(default={})):
+        act = bill_actions.get(action)
+        if not act:
+            raise NotFound("Unknown action")
+        return write(request, lambda ctx: act(ctx, bill_id, data))
+
+    @app.post(PREFIX + "/bills/{bill_id}/sheets/upload")
+    async def labour_bill_sheet_upload(bill_id: str, request: Request, file: UploadFile = File(...), title: str = ""):
+        blob = await file.read(bills.MAX_SHEET + 1)
+        return write(request, lambda ctx: bills.add_sheet(ctx, bill_id, title, file.filename or "", blob))
+
+    @app.get(PREFIX + "/bill-sheets/{sheet_id}/file")
+    def labour_bill_sheet_file(sheet_id: str, request: Request):
+        blob, name = read(request, lambda ctx: bills.sheet_file(ctx, sheet_id))
+        safe = "".join(ch if ch.isalnum() or ch in "._- " else "_" for ch in name) or "sheet"
+        return Response(content=blob, media_type="application/octet-stream", headers={"Content-Disposition": 'attachment; filename="%s"' % safe, "Cache-Control": "no-store"})
+
+    @app.get(PREFIX + "/bills/{bill_id}/pdf")
+    def labour_bill_pdf(bill_id: str, request: Request, download: int = 0):
+        blob, name = read(request, lambda ctx: pdf.bill_pdf(ctx, bill_id))
+        return Response(content=blob, media_type="application/pdf", headers={
+            "Content-Disposition": '%s; filename="%s.pdf"' % ("attachment" if download else "inline", name), "Cache-Control": "no-store"})
+
+    @app.post(PREFIX + "/sd-releases")
+    def labour_sd_release_request(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: bills.request_release(ctx, data))
+
+    @app.post(PREFIX + "/sd-releases/{release_id}/{action}")
+    def labour_sd_release_action(release_id: str, action: str, request: Request, data: dict = Body(default={})):
+        if action not in ("approve", "reject", "paid"):
+            raise NotFound("Unknown action")
+        if action == "paid":
+            return write(request, lambda ctx: bills.mark_release_paid(ctx, release_id, data))
+        return write(request, lambda ctx: bills.decide_release(ctx, release_id, action == "approve", data.get("remarks")))
 
     # ------------------------------------------------------------------ timed notices (called by a scheduler, not by a person)
     def labour_cron(job: str, request: Request):

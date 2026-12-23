@@ -47,6 +47,9 @@ PAY_PM_APPROVE = "pay.pm_approve"
 PAY_FINAL = "pay.final"                          # final approval of a list; decide an ad hoc advance
 PAY_MARK_PAID = "pay.mark_paid"
 ADVANCE_REQUEST = "advance.request"
+BILL_PREPARE = "bill.prepare"                    # make an RA bill, fill it, submit it
+BILL_CERTIFY = "bill.certify"
+SD_REQUEST = "sd.request_release"
 
 _EVERYONE_BUT_SITE = {MANAGING_PARTNER, PM, QS, ACCOUNTS, VIEWER, BACKUP_APPROVER, ADMIN}
 ALLOWED: Dict[str, FrozenSet[str]] = {k: frozenset(v) for k, v in {
@@ -71,6 +74,9 @@ ALLOWED: Dict[str, FrozenSet[str]] = {k: frozenset(v) for k, v in {
     PAY_FINAL: {MANAGING_PARTNER},
     PAY_MARK_PAID: {ACCOUNTS},
     ADVANCE_REQUEST: {PM},
+    BILL_PREPARE: {QS, PM},
+    BILL_CERTIFY: {PM},
+    SD_REQUEST: {PM},
 }.items()}
 
 # Roles whose holders never receive a rupee value, and those who may see vendor bank details.

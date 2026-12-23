@@ -38,7 +38,10 @@ def _wo(ctx: Ctx, wo_id) -> dict:
 
 
 def _revision(ctx: Ctx, wo: dict) -> dict:
-    """The version being worked on: the latest one. In Phase 1 there is only revision 0."""
+    """The version in force: the approved one of an issued work order, or the only one of a draft.
+    A revision being prepared or waiting for approval (wo_revisions.py) is never returned here."""
+    if wo.get("current_revision_id"):
+        return db.row(ctx.conn, "SELECT * FROM lb_wo_revisions WHERE id=?", (wo["current_revision_id"],))
     return db.row(ctx.conn, "SELECT * FROM lb_wo_revisions WHERE wo_id=? ORDER BY revision_no DESC LIMIT 1", (wo["id"],))
 
 
@@ -62,9 +65,10 @@ def limits(ctx: Ctx) -> routing.Limits:
 
 def has_records(ctx: Ctx, wo_id: str) -> bool:
     """True once labour has been recorded against the work order. (Attendance arrives with migration 0004.)"""
-    if not _table_exists(ctx.conn, "lb_attendance_entries"):
-        return False
-    return db.row(ctx.conn, "SELECT 1 FROM lb_attendance_entries WHERE wo_id=? LIMIT 1", (wo_id,)) is not None
+    for table in ("lb_attendance_entries", "lb_advances", "lb_bills"):          # requirements: cancel only if no attendance, advance or bill exists
+        if _table_exists(ctx.conn, table) and db.row(ctx.conn, "SELECT 1 FROM %s WHERE wo_id=? LIMIT 1" % table, (wo_id,)) is not None:
+            return True
+    return False
 
 
 def _table_exists(conn, table: str) -> bool:
@@ -77,6 +81,8 @@ def _table_exists(conn, table: str) -> bool:
 def _may_view(ctx: Ctx, a: scope.Access, wo: dict) -> bool:
     if wo["waiting_on"] == ctx.id or (ctx.id in core.json_list(wo["involved"]) and _is_above_the_raiser(ctx, wo)):
         return True                                       # an approver up the line need not be on the project
+    if db.row(ctx.conn, "SELECT 1 FROM lb_wo_revisions WHERE wo_id=? AND status='pending_approval' AND waiting_on=?", (wo["id"], ctx.id)):
+        return True                                       # so can the person a revision of it is waiting on
     if not a.sees_project(wo["site_id"]):
         return False
     if a.roles_on(wo["site_id"]) == frozenset({scope.SITE_ENGINEER}):
@@ -156,8 +162,11 @@ def _lookups(ctx: Ctx) -> tuple[dict, dict, dict]:
 def list_work_orders(ctx: Ctx) -> dict:
     a = acc.load(ctx)
     sites, heads, vendors = _lookups(ctx)
-    revs = {r["wo_id"]: r for r in db.rows(ctx.conn, """SELECT r.* FROM lb_wo_revisions r JOIN lb_work_orders w ON w.id=r.wo_id
-                                                       WHERE w.company_id=? ORDER BY r.revision_no""", (ctx.company_id,))}
+    revs = {}
+    for r in db.rows(ctx.conn, """SELECT r.*, w.current_revision_id cur FROM lb_wo_revisions r JOIN lb_work_orders w ON w.id=r.wo_id
+                                  WHERE w.company_id=? ORDER BY r.revision_no""", (ctx.company_id,)):
+        if r["cur"] is None or r["cur"] == r["id"]:           # the version in force, not a revision still being prepared
+            revs[r["wo_id"]] = r
     out = []
     for wo in db.rows(ctx.conn, "SELECT * FROM lb_work_orders WHERE company_id=? ORDER BY created_at DESC", (ctx.company_id,)):
         if _may_view(ctx, a, wo):
@@ -206,6 +215,11 @@ def _detail(ctx: Ctx, a: scope.Access, wo: dict) -> dict:
         "warnings": _warnings(ctx, wo, items),
         "actions": _actions(ctx, a, wo, value, limits(ctx)),
     })
+    from . import wo_revisions                     # imported here: it builds on this module
+    out["revisions"] = wo_revisions.history(ctx, wo)
+    out["pending_revision"] = wo_revisions.pending_view(ctx, a, wo)
+    if wo_revisions.may_start(ctx, a, wo):
+        out["actions"].append("revise")
     if wo["status"] == ws.ACTIVE and _table_exists(ctx.conn, "lb_attendance_entries"):
         from . import attendance                   # imported here: attendance is a later layer
         out["provisional_entries"] = attendance.provisional_count(ctx, wo)
@@ -216,6 +230,8 @@ def _detail(ctx: Ctx, a: scope.Access, wo: dict) -> dict:
         out["history"] = [dict(hh, remarks=None) for hh in out["history"]]
         out["terms"] = out["last_remarks"] = None
         out["warnings"] = []
+        out["pending_revision"] = None
+        out["revisions"] = [dict(r, reason=None) for r in out["revisions"]]
     return acc.shaped(a, out, wo["site_id"]) if a.any else out
 
 
@@ -236,7 +252,8 @@ def _warnings(ctx: Ctx, wo: dict, items: list[dict]) -> list[str]:
         others = db.row(ctx.conn, """SELECT COALESCE(SUM(i.quantity), 0) q FROM lb_wo_items i
                                      JOIN lb_wo_revisions r ON r.id=i.revision_id JOIN lb_work_orders w ON w.id=r.wo_id
                                      WHERE i.sub_head_id=? AND w.id<>? AND w.status IN ('pending_approval', 'active')
-                                       AND r.revision_no=(SELECT MAX(revision_no) FROM lb_wo_revisions x WHERE x.wo_id=w.id)""", (i["sub_head_id"], wo["id"]))["q"]
+                                       AND (r.id=w.current_revision_id OR (w.current_revision_id IS NULL
+                                            AND r.revision_no=(SELECT MAX(revision_no) FROM lb_wo_revisions x WHERE x.wo_id=w.id)))""", (i["sub_head_id"], wo["id"]))["q"]
         ordered = Decimal(str(others)) + Decimal(str(i["quantity"]))
         boq = Decimal(str(sub["boq_quantity"]))
         if ordered > boq:

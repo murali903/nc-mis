@@ -217,7 +217,7 @@ class Entry(LabourCase):
         self.entry()
         with self.assertRaises(RuleError) as x:
             wo.cancel(self.as_("pm"), self.wo, "changed our mind")
-        self.assertIn("Labour has been recorded", str(x.exception))
+        self.assertIn("an advance or a bill has been recorded", str(x.exception))
 
     # -- the entry screen
     def test_engineer_sees_only_his_vendors_with_yesterday_to_copy_and_no_money(self):

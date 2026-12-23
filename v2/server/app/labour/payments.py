@@ -58,19 +58,27 @@ def _d(v) -> Decimal:
 # ------------------------------------------------------------------ what a work order has been paid
 def exposure(ctx: Ctx, wo_id: str, skip_list_id: str | None = None) -> dict:
     """Advances on one work order: paid, recovered, outstanding, and approved but not yet paid."""
-    paid = recovered = waiting = ZERO
+    advanced = recovered = waiting = ZERO
     for a in db.rows(ctx.conn, "SELECT status, amount, paid_amount, recovered_amount, list_id FROM lb_advances WHERE wo_id=?", (wo_id,)):
         if a["status"] == pr.PAID:
-            paid += _d(a["paid_amount"])
+            advanced += _d(a["paid_amount"])
             recovered += _d(a["recovered_amount"])
         elif a["status"] == pr.ADV_APPROVED and (skip_list_id is None or a["list_id"] != skip_list_id):
             waiting += _d(a["amount"])
-    return {"paid": paid, "recovered": recovered, "outstanding": paid - recovered, "approved_unpaid": waiting, "committed": paid + waiting}
+    # money that went, or will go, to the vendor through RA bills (their net already leaves out the advances they recovered)
+    billed = bills_due = ZERO
+    last_bill = None
+    for b in db.rows(ctx.conn, "SELECT net_payable, paid_amount, doc_date FROM lb_bills WHERE wo_id=? AND status='approved' ORDER BY doc_date", (wo_id,)):
+        billed += _d(b["paid_amount"])
+        bills_due += max(ZERO, _d(b["net_payable"]) - _d(b["paid_amount"]))
+        last_bill = b["doc_date"]
+    paid = advanced + billed
+    return {"paid": paid, "recovered": recovered, "outstanding": advanced - recovered, "approved_unpaid": waiting, "committed": paid + waiting + bills_due, "last_bill": last_bill}
 
 
 def _wo_facts(ctx: Ctx, wo_id: str) -> dict:
     return db.row(ctx.conn, """SELECT w.id, w.number, w.site_id, w.vendor_id, w.status, w.start_date, v.name vendor, v.code vendor_code, n.name work_head, r.value,
-                                      r.weekly_advance_per_person FROM lb_work_orders w JOIN lb_vendors v ON v.id=w.vendor_id JOIN lb_work_heads h ON h.id=w.work_head_id
+                                      r.expiry_date, r.weekly_advance_per_person FROM lb_work_orders w JOIN lb_vendors v ON v.id=w.vendor_id JOIN lb_work_heads h ON h.id=w.work_head_id
                                JOIN lb_work_head_names n ON n.id=h.name_id JOIN lb_wo_revisions r ON r.id=w.current_revision_id WHERE w.id=?""", (wo_id,))
 
 
@@ -105,7 +113,9 @@ def _man_days(ctx: Ctx, site_id: str, start: dt.date, end: dt.date) -> tuple[dic
 def _build_rows(ctx: Ctx, list_id: str, site_id: str, start: dt.date, end: dt.date, working_days: int, number: str) -> list[str]:
     days, open_days = _man_days(ctx, site_id, start, end)
     ctx.conn.execute("DELETE FROM lb_payment_rows WHERE list_id=?", (list_id,))
-    facts = sorted((f for f in (_wo_facts(ctx, w) for w in days) if f and f["status"] == ws.ACTIVE and days[f["id"]] > 0), key=lambda f: (f["vendor"].lower(), f["number"]))
+    today = core.today().isoformat()
+    live = lambda f: f["status"] == ws.ACTIVE and not (f["expiry_date"] and f["expiry_date"] < today)          # no weekly payment on an expired work order until it is revised
+    facts = sorted((f for f in (_wo_facts(ctx, w) for w in days) if f and live(f) and days[f["id"]] > 0), key=lambda f: (f["vendor"].lower(), f["number"]))
     for n, f in enumerate(facts, 1):
         md = days[f["id"]]
         rate = _d(f["weekly_advance_per_person"])
@@ -305,7 +315,8 @@ def _row_out(ctx: Ctx, pl: dict, r: dict, today: dt.date) -> dict:
     f = _wo_facts(ctx, r["wo_id"])
     ex = exposure(ctx, r["wo_id"], pl["id"] if pl["status"] != pr.APPROVED else None)
     adv = db.row(ctx.conn, "SELECT status, paid_amount, pay_date, pay_ref FROM lb_advances WHERE id=?", (r["advance_id"],)) if r["advance_id"] else None
-    weeks = pr.weeks_since(dt.date.fromisoformat(f["start_date"]) if f["start_date"] else None, today)        # no RA bills yet: counted from the start of the work order
+    since = ex["last_bill"] or f["start_date"]                    # from the last approved RA bill, or the start of the work order if there is none yet
+    weeks = pr.weeks_since(dt.date.fromisoformat(since) if since else None, today)
     pct = pr.paid_pct(ex["paid"], f["value"])
     return {"id": r["id"], "line_no": r["line_no"], "wo_id": r["wo_id"], "number": f["number"], "vendor_id": r["vendor_id"], "vendor": f["vendor"], "vendor_code": f["vendor_code"],
             "work_head": f["work_head"], "man_days": float(r["man_days"]), "persons": float(r["persons"]), "rate_per_person": float(r["rate_per_person"]),

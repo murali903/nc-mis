@@ -102,7 +102,7 @@ def check_can_cancel(status: str, has_number: bool, has_records: bool) -> None:
     if status == DRAFT and not has_number:
         raise RuleError("A draft that was never submitted is deleted, not cancelled")
     if has_records:
-        raise RuleError("Labour has been recorded against this work order, so it cannot be cancelled")
+        raise RuleError("Labour, an advance or a bill has been recorded against this work order, so it cannot be cancelled")
 
 
 def can_assign_engineers(status: str) -> bool:

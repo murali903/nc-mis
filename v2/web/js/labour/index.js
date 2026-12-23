@@ -10,6 +10,7 @@ import { woRoutes } from './pages-wo.js';
 import { entryRoutes } from './pages-entry.js';
 import { dlrRoutes } from './pages-dlr.js';
 import { payRoutes } from './pages-pay.js';
+import { billRoutes } from './pages-bills.js';
 import { L } from './state.js';
 
 export async function loadLabour() {
@@ -24,7 +25,7 @@ export async function labourWaiting() {
   try { return await GET('/labour/waiting'); } catch (e) { return []; }
 }
 
-export const labourRoutes = [...teamRoutes, ...masterRoutes, ...vendorRoutes, ...woRoutes, ...entryRoutes, ...dlrRoutes, ...payRoutes];
+export const labourRoutes = [...teamRoutes, ...masterRoutes, ...vendorRoutes, ...woRoutes, ...entryRoutes, ...dlrRoutes, ...payRoutes, ...billRoutes];
 
 export function labourNav() {
   const s = L.status;
@@ -35,6 +36,7 @@ export function labourNav() {
     ['#/labour/dlr', 'DLR register' + (s.dlr_waiting ? ' (' + s.dlr_waiting + ' waiting)' : ''), 'history', !!(s.can && s.can.board) || !!s.dlr_waiting],
     ['#/labour/work-orders', 'Work orders' + (s.waiting ? ' (' + s.waiting + ' waiting)' : ''), 'file', true],
     ['#/labour/payments', 'Weekly payments', 'receipt', !!(s.can && s.can.pay)],
+    ['#/labour/bills', 'RA bills', 'file', !!(s.can && s.can.pay)],
     ['#/labour/projects', 'Projects', 'building', !!(s.can && (s.can.see_projects || s.can.board))],
     ['#/labour/vendors', 'Labour vendors', 'store', !!(s.can && s.can.see_vendors)],
     ['#/labour/settings', 'Labour settings', 'sliders', !!(s.can && s.can.see_masters)],
