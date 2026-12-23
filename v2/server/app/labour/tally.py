@@ -325,7 +325,14 @@ def classify(ctx: Ctx, rows: list[dict]) -> list[dict]:
         seen.add(key)
         match = by_ledger.get(_norm(r["ledger_name"]), [])
         if len(match) != 1:
-            o.update(outcome="ignored", note="Not a labour vendor" if not match else "More than one vendor has this Tally ledger name")
+            why = "Not a labour vendor" if not match else "More than one vendor has this Tally ledger name"
+            p = _by_reference(open_items, r["mis_reference"]) if r["mis_reference"] else None
+            if p:                                  # the reference is one of ours, so this money must not drop out of sight
+                v, site = vendors[p["vendor_id"]], site_by_code.get(r["project_code"])
+                o.update(outcome="review", vendor_id=v["id"], vendor=v["name"], site_id=site["id"] if site else None,
+                         note="%s belongs to %s, but the ledger name \"%s\" is not saved as that vendor's Tally ledger name" % (p["reference"], v["name"], r["ledger_name"]))
+            else:
+                o.update(outcome="ignored", note=why)
             out.append(o)
             continue
         v = match[0]

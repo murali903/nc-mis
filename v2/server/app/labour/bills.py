@@ -478,7 +478,12 @@ def _check_complete(ctx: Ctx, b: dict) -> dict:
         if r["basis"] == ws.PRW:
             br.check_prw_quantity(r["description"], before.get(_key(r), {"quantity": ZERO})["quantity"], _d(r["quantity"]), wo_qty.get(_key(r), ZERO), tol)
         else:
-            br.check_nmr_quantity(r["description"], _d(r["quantity"]), avail.get(_key(r), ZERO), r["note"])
+            now_there, qty = avail.get(_key(r), ZERO), _d(r["quantity"])
+            then = _d(r["quantity_available"]) if r["quantity_available"] is not None else now_there
+            if b["status"] != br.DRAFT and now_there != then and (qty > now_there or (qty < now_there and not r["note"])):
+                raise RuleError("%s: the approved daily labour changed after this bill was submitted (%s then, %s now). Return the bill and submit it again."
+                                % (r["description"], br.q(then), br.q(now_there)))
+            br.check_nmr_quantity(r["description"], qty, now_there, r["note"])
             previous = before.get(_key(r), {"quantity": ZERO})["quantity"]
             if _d(r["quantity"]) > 0 and previous + _d(r["quantity"]) > wo_qty.get(_key(r), ZERO) * (Decimal(100) + Decimal(str(tol or 0))) / Decimal(100):
                 raise RuleError("%s: more than the work order's estimated quantity would be billed. Revise the work order first." % r["description"])

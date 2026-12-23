@@ -68,6 +68,18 @@ class BillCase(Case):
 
 
 class Bills(BillCase):
+    def test_labour_approved_after_submission_asks_for_the_bill_to_be_returned(self):
+        self.conn.execute("UPDATE lb_attendance_days SET status='open' WHERE day=?", (day(),))
+        b = self.bill()
+        self.sheet(b)
+        bills.submit(self.as_("qs"), b["id"])
+        self.conn.execute("UPDATE lb_attendance_days SET status='approved' WHERE day=?", (day(),))
+        with self.assertRaisesRegex(RuleError, "Return the bill and submit it again"):
+            bills.certify(self.as_("pm"), b["id"])
+        bills.send_back(self.as_("pm"), b["id"], "new day approved")
+        d = bills.submit(self.as_("qs"), b["id"])
+        self.assertEqual(d["lines"][1]["quantity"], 6.0)
+
     def test_a_new_bill_is_filled_from_the_work_order_and_the_daily_labour_reports(self):
         b = bills.create(self.as_("qs"), {"wo_id": self.wo, "period_to": day()})
         self.assertEqual((b["number"], b["status"], b["period_from"], b["period_to"]), ("CIF/WO/001/RAB-1", "draft", day(-3), day()))

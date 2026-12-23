@@ -137,7 +137,7 @@ async function one({ id }) {
       { key: 'advance_outstanding', label: 'Exposure', sortable: false, render: (r) => h('div', { class: 'small' },
         h('div', null, 'Advance outstanding ' + inr(r.advance_outstanding)),
         h('div', null, 'Paid ', h('span', { class: r.paid_warning ? 'badge danger' : '' }, (r.paid_pct == null ? '0' : r.paid_pct) + '%'), ' of ' + inr(r.wo_value)),
-        r.weeks_since_bill == null ? null : h('div', null, h('span', { class: r.bill_warning ? 'badge danger' : '' }, r.weeks_since_bill + ' weeks'), ' without a bill')) },
+        r.weeks_since_bill == null ? null : h('div', null, h('span', { class: r.bill_warning ? 'badge danger' : '' }, r.weeks_since_bill + (r.weeks_since_bill === 1 ? ' week' : ' weeks')), ' without a bill')) },
       p.status === 'approved' ? { key: 'pay_status_name', label: 'Payment', render: (r) => (r.pay_status ? [h('span', { class: 'badge ' + (ADV_TONE[r.pay_status] || 'neutral') }, r.pay_status_name),
         r.pay_status === 'paid' ? h('div', { class: 'muted small' }, fdate(r.pay_date) + ' · ' + r.pay_ref) : h('div', { class: 'muted small' }, r.payment_ref)] : (r.pay_status_name || '')) } : null,
       edit ? { key: 'edit', label: '', sortable: false, render: (r) => h('button', { class: 'btn sm', onclick: (e) => { e.stopPropagation(); rowEdit(r); } }, 'Change') } : null].filter(Boolean);

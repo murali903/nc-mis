@@ -109,6 +109,16 @@ class Matching(Case):
         self.assertEqual(tally._by_reference([{"reference": "WP/CIF/0051-03"}], "WP/CIF/0051/03")["reference"], "WP/CIF/0051-03")
 
 
+class LedgerNameMissing(Case):
+    def test_a_known_reference_waits_for_review_instead_of_being_ignored(self):
+        a = self.approved_advance()
+        ref = a["reference"]
+        self.conn.execute("UPDATE lb_vendors SET tally_ledger_name=NULL")
+        out = tally.preview(self.as_("acc"), "pay.csv", csv_file(",".join([DMY(), "V9", "Some Name", "5000", "CIF", ref, "U9", ""])))
+        self.assertEqual((len(out["review"]), len(out["ignored"])), (1, 0))
+        self.assertIn("Tally ledger name", out["review"][0]["note"])
+
+
 class NeedsReview(Case):
     def setUp(self):
         super().setUp()

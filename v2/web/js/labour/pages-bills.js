@@ -140,6 +140,7 @@ async function one({ id }) {
     const upload = h('button', { class: 'btn', type: 'button' }, icon('upload', 15), 'Attach');
     upload.onclick = () => run(upload, async () => {
       if (!file.files[0]) throw new Error('Choose a file first');
+      if (edit) await PUT('/labour/bills/' + id, body());          // the screen is redrawn after the upload: keep what is typed
       const fd = new FormData(); fd.append('file', file.files[0]);
       draw(await api('POST', '/labour/bills/' + id + '/sheets/upload?title=' + encodeURIComponent(sheetTitle.value), fd));
     }, 'Sheet attached');
