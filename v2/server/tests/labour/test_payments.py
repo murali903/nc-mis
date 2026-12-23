@@ -61,6 +61,46 @@ class Lists(Case):
         self.conn.execute("UPDATE lb_attendance_days SET status='approved' WHERE day=?", (day(-1),))
         self.assertEqual(pay.regenerate(self.as_("qs"), p["id"])["rows"][0]["man_days"], 30.0)          # the draft is worked out again
 
+    def pay_up_to(self, on):
+        pay.discard(self.as_("qs"), self.pl["id"])
+        return pay.generate(self.as_("qs"), {"site_id": "cif", "period_to": day(on)})
+
+    def approve(self, pl):
+        pay.pm_approve(self.as_("pm"), pl["id"])
+        return pay.final_approve(self.as_("md"), pl["id"])
+
+    def test_a_day_approved_after_its_week_was_paid_comes_into_the_next_list_once(self):
+        self.conn.execute("UPDATE lb_attendance_days SET status='open' WHERE day=?", (day(-2),))
+        first = self.pay_up_to(-1)
+        self.assertEqual(first["rows"][0]["man_days"], 10.0)
+        self.approve(first)
+        self.assertIsNone(self.conn.execute("SELECT locked_by_list_id FROM lb_attendance_days WHERE day=?", (day(-2),)).fetchone()[0])
+        self.conn.execute("UPDATE lb_attendance_days SET status='approved' WHERE day=?", (day(-2),))
+        second = pay.generate(self.as_("qs"), {"site_id": "cif", "period_to": day()})
+        self.assertEqual(second["rows"][0]["man_days"], 20.0)                  # today's 10 and the late 10, not the 10 already paid
+
+    def test_a_day_approved_between_generating_and_final_approval_is_not_lost(self):
+        self.conn.execute("UPDATE lb_attendance_days SET status='open' WHERE day=?", (day(-2),))
+        first = self.pay_up_to(-1)
+        self.conn.execute("UPDATE lb_attendance_days SET status='approved' WHERE day=?", (day(-2),))
+        self.approve(first)
+        self.assertEqual(pay.generate(self.as_("qs"), {"site_id": "cif", "period_to": day()})["rows"][0]["man_days"], 20.0)
+
+    def test_labour_attached_to_its_order_after_the_week_was_paid_is_paid_next(self):
+        first = self.pay_up_to(-1)
+        self.approve(first)
+        day_id = self.conn.execute("SELECT id FROM lb_attendance_days WHERE day=?", (day(-2),)).fetchone()[0]
+        # what attaching a provisional entry does: a work order entry appears on a day already paid
+        self.conn.execute("UPDATE lb_attendance_lines SET prw_full=prw_full+2 WHERE rowid=(SELECT l.rowid FROM lb_attendance_lines l JOIN lb_attendance_entries e ON e.id=l.entry_id WHERE e.day_id=? LIMIT 1)", (day_id,))
+        second = pay.generate(self.as_("qs"), {"site_id": "cif", "period_to": day()})
+        self.assertEqual(second["rows"][0]["man_days"], 12.0)
+
+    def test_nothing_is_paid_twice(self):
+        first = self.pay_up_to(-1)
+        self.assertEqual(first["rows"][0]["man_days"], 20.0)
+        self.approve(first)
+        self.assertEqual(pay.generate(self.as_("qs"), {"site_id": "cif", "period_to": day()})["rows"][0]["man_days"], 10.0)
+
     def test_one_list_at_a_time_and_the_next_starts_the_day_after(self):
         with self.assertRaises(RuleError):
             pay.generate(self.as_("qs"), {"site_id": "cif"})

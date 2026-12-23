@@ -79,7 +79,7 @@ async function generateDialog(projects) {
     mount(info, pv.reason ? h('div', { class: 'callout bad' }, icon('alert'), h('div', null, pv.reason, pv.open_list ? [' ', h('a', { href: listHref(pv.open_list.id), onclick: () => box.close() }, 'Open ' + pv.open_list.number)] : null))
       : [h('p', null, 'Period: ', h('b', null, fdate(pv.period_from) + ' to ' + fdate(pv.period_to)), '. It starts the day after the last list ended.'),
         pv.unapproved_days.length ? h('div', { class: 'callout bad' }, icon('alert'), h('div', null, h('b', null, 'Not approved yet: '), pv.unapproved_days.map(fdate).join(', '),
-          '. Labour on these days is left out until the DLR is approved; regenerate the list after that.')) : null]);
+          '. Labour on these days is not in this list. Once the DLR is approved it is paid: regenerate this draft, or it comes in the next list.')) : null]);
   };
   pick.onchange = () => load().catch((e) => toast(e.message, 'err'));
   const box = modal({ title: 'Generate the weekly payment list', body: h('div', null, h('div', { class: 'form-grid' }, field('Project', pick), field('Period ends on', until, { hint: 'Normally the Thursday of the payment week.' })), info),
@@ -158,7 +158,7 @@ async function one({ id }) {
           + (p.approved_by_name ? ' · Final: ' + p.approved_by_name + ', ' + fdatetime(p.approved_at) : ''))),
       p.last_remarks && p.status === 'draft' ? h('div', { class: 'callout bad' }, icon('alert'), h('div', null, h('b', null, 'Returned: '), p.last_remarks)) : null,
       p.unapproved_days.length ? h('div', { class: 'callout bad' }, icon('alert'), h('div', null, h('b', null, 'Not approved yet: '), p.unapproved_days.map(fdate).join(', '),
-        '. Labour on these days is not in the list. Approve the DLR, then regenerate.')) : null,
+        '. Labour on these days is not in the list. Approve the DLR and regenerate, or it is paid in the next list.')) : null,
       section('Vendors', p.rows.length ? listTable({ columns, rows: p.rows, searchKeys: ['vendor', 'number'] }) : empty('No vendor has approved attendance in this period', 'Approve the daily labour reports of the period, then regenerate.'),
         h('p', { class: 'muted small', style: 'margin-top:8px' }, 'Recommended = man-days / working days a week x weekly advance per person, rounded to Rs. 100. "Weeks, no bill" is counted from the start of the work order until RA bills are in use.')),
       section('History', h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('tbody', null, p.history.map((x) => h('tr', null, h('td', null, x.action), h('td', null, x.actor), h('td', null, fdatetime(x.at)), h('td', null, x.remarks || ''))))))));
