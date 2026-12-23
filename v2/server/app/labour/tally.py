@@ -60,10 +60,9 @@ def _norm(s) -> str:
 
 
 # ------------------------------------------------------------------ payables: what is approved and not yet paid
-def payables(ctx: Ctx, vendor_id: str | None = None, with_part_paid: bool = False) -> list[dict]:
-    """Every open payable of the company (or of one vendor), oldest approval first.
-    `with_part_paid` also brings advances and SD releases marked paid for less than was approved: an import that
-    names their reference may top them up, but they are not shown as waiting in the queue."""
+def payables(ctx: Ctx, vendor_id: str | None = None, with_part_paid: bool = True) -> list[dict]:
+    """Every open payable of the company (or of one vendor), oldest approval first. An advance or SD release paid for
+    less than was approved stays here with its balance (marked part paid), so what is still owed is never out of sight."""
     out = []
     v_sql, v_arg = (" AND a.vendor_id=?", (vendor_id,)) if vendor_id else ("", ())
     states = "('approved', 'paid')" if with_part_paid else "('approved')"
@@ -433,8 +432,9 @@ def _unpost(ctx: Ctx, kind: str, target_id: str, amount: Decimal, why: str) -> N
         r = db.row(ctx.conn, "SELECT * FROM lb_bills WHERE id=?", (target_id,))
         new = max(ZERO, _d(r["paid_amount"]) - amount)
         ctx.conn.execute("UPDATE lb_bills SET paid_amount=? WHERE id=?", (inputs.db_num(new), r["id"]))
-        if new == 0:
-            ctx.conn.execute("UPDATE lb_bills SET pay_date=NULL, pay_ref=NULL WHERE id=?", (r["id"],))
+        last = db.row(ctx.conn, """SELECT p.pay_date, p.bank_reference, p.voucher_no FROM lb_tally_allocations a JOIN lb_tally_payments p ON p.id=a.payment_id
+                                   WHERE a.kind='bill' AND a.target_id=? AND a.reversed_at IS NULL ORDER BY p.pay_date DESC, a.created_at DESC LIMIT 1""", (r["id"],))
+        ctx.conn.execute("UPDATE lb_bills SET pay_date=?, pay_ref=? WHERE id=?", (last["pay_date"] if last and new > 0 else None, _pay_ref(last) if last and new > 0 else None, r["id"]))
         core.log(ctx.conn, "lb_bill", r["id"], ctx.id, "Payment reversed", "Rs. %s. %s" % (core.inr(amount), why))
         core.emit(ctx, "labour.bill.payment_reversed", "lb_bill", r["id"], ctx.id, ctx.company_id, number=r["number"], amount=float(amount), reason=why)
     else:
@@ -644,8 +644,8 @@ def reverse(ctx: Ctx, allocation_id, remarks) -> dict:
     if al["reversed_at"]:
         raise RuleError("This allocation is already reversed")
     why = inputs.text(remarks, "A reason for the reversal", 300, required=True)
-    _unpost(ctx, al["kind"], al["target_id"], _d(al["amount"]), why)
     ctx.conn.execute("UPDATE lb_tally_allocations SET reversed_by=?, reversed_at=?, reverse_reason=? WHERE id=?", (ctx.id, core.now(), why, al["id"]))
+    _unpost(ctx, al["kind"], al["target_id"], _d(al["amount"]), why)
     ctx.conn.execute("UPDATE lb_tally_payments SET status='review', review_note=?, resolved_by=NULL, resolved_at=NULL WHERE id=? AND status='matched'", ("Allocation reversed: " + why, al["pid"]))
     return overview(ctx)
 
@@ -664,8 +664,8 @@ def rollback(ctx: Ctx, import_id, remarks) -> dict:
     why = inputs.text(remarks, "A reason for the roll back", 300, required=True)
     now = core.now()
     for al in db.rows(ctx.conn, """SELECT a.* FROM lb_tally_allocations a JOIN lb_tally_payments p ON p.id=a.payment_id WHERE p.import_id=? AND a.reversed_at IS NULL""", (imp["id"],)):
-        _unpost(ctx, al["kind"], al["target_id"], _d(al["amount"]), "Import rolled back: " + why)
         ctx.conn.execute("UPDATE lb_tally_allocations SET reversed_by=?, reversed_at=?, reverse_reason=? WHERE id=?", (ctx.id, now, "Import rolled back: " + why, al["id"]))
+        _unpost(ctx, al["kind"], al["target_id"], _d(al["amount"]), "Import rolled back: " + why)
     ctx.conn.execute("UPDATE lb_tally_payments SET status='rolled_back', resolved_by=?, resolved_at=? WHERE import_id=?", (ctx.id, now, imp["id"]))
     ctx.conn.execute("UPDATE lb_tally_imports SET status='rolled_back', rolled_back_by=?, rolled_back_at=?, rollback_reason=? WHERE id=?", (ctx.id, now, why, imp["id"]))
     core.emit(ctx, "labour.tally.rolled_back", "lb_tally_import", imp["id"], ctx.id, ctx.company_id, filename=imp["filename"], reason=why)

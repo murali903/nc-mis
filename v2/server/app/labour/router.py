@@ -454,7 +454,8 @@ def register(app: FastAPI, app_read, app_write) -> None:
     @app.post(PREFIX + "/tally/preview")
     async def labour_tally_preview(request: Request, file: UploadFile = File(...)):
         blob = await file.read(tally.MAX_FILE + 1)
-        return read(request, lambda ctx: tally.preview(ctx, file.filename or "", blob))
+        # not `read`: the application remembers the answers of reads per address, and every file has the same address
+        return write(request, lambda ctx: tally.preview(ctx, file.filename or "", blob))
 
     @app.post(PREFIX + "/tally/import")
     async def labour_tally_import(request: Request, file: UploadFile = File(...)):

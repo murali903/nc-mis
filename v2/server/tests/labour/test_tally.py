@@ -185,6 +185,18 @@ class RollBackAndRegister(Case):
                          sorted([("screen", a["reference"], 5000.0, "advance"), ("screen", b["number"], 100.0, "bill")]))
         self.assertEqual(len(tally.preview(self.acc, "p.csv", csv_file("%s,V1,Mandal,5000,CIF,%s,," % (DMY(), a["reference"])))["review"]), 1)      # already paid by hand
 
+    def test_a_part_paid_advance_keeps_its_balance_in_the_queue_and_a_reversed_bill_payment_leaves_the_earlier_one_standing(self):
+        a = self.approved_advance(5000)
+        self.load("%s,V1,Mandal,100,CIF,%s,UTR1," % (DMY(), a["reference"]))
+        self.assertEqual([(r["reference"], r["amount"], r["part_paid"]) for r in tally.queue(self.acc)["rows"]], [(a["reference"], 4900.0, True)])
+        self.assertEqual(len(tally.preview(self.acc, "p.csv", csv_file("%s,V2,Mandal,4900,CIF,,," % DMY()))["review"]), 1)      # a part paid item is never matched by amount alone
+        b = self.approve(self.bill())
+        self.load("%s,V3,Mandal,1000,CIF,%s,UTR3," % (DMY(), b["number"]), "%s,V4,Mandal,2000,CIF,%s,UTR4," % (DMY(), b["number"]))
+        last = [p for p in tally.overview(self.acc)["payments"] if p["voucher_no"] == "V4"][0]["allocations"][0]
+        tally.reverse(self.acc, last["id"], "Wrong bill")
+        d = bills.get_bill(self.acc, b["id"])
+        self.assertEqual((d["paid_amount"], d["pay_ref"]), (1000.0, "UTR3 / Tally V3"))
+
     def test_one_payment_keyed_by_hand_goes_through_the_same_matching(self):
         a = self.approved_advance(5000)
         body = {"vendor_id": self.vendor, "site_id": "cif", "pay_date": day(), "amount": 5000, "bank_reference": "CHQ 100"}

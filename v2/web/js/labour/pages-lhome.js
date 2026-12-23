@@ -6,7 +6,7 @@
 import { h, mount, GET, icon, inr, fdate, fdatetime, section, pageHead, empty } from '../lib.js';
 import { L } from './state.js';
 
-export const homeRoutes = [['/labour', home]];
+export const homeRoutes = [['/labour/home', home]];
 
 const stat = (label, value, sub, href, alert) => h(href ? 'a' : 'div', { class: 'stat' + (alert ? ' alert' : ''), href: href || null },
   h('div', { class: 'label' }, label), h('div', { class: 'value' }, value), sub ? h('div', { class: 'sub' }, sub) : null);
@@ -119,5 +119,5 @@ export async function labourHomeCard() {
   if (d.site) bits.push(d.site.dlr_today.reduce((n, x) => n + x.engineers_pending, 0) + ' engineers yet to enter today', d.site.returned.length + ' returned to correct');
   if (d.accounts) bits.push(inr(d.accounts.payables_total) + ' to pay', d.accounts.review_count + ' Tally payments to review');
   if (!bits.length) return null;
-  return h('div', { class: 'callout info' }, icon('users'), h('div', { style: 'flex:1' }, h('b', null, 'Labour: '), bits.join(' · ')), h('a', { class: 'btn sm', href: '#/labour' }, 'Labour home'));
+  return h('div', { class: 'callout info' }, icon('users'), h('div', { style: 'flex:1' }, h('b', null, 'Labour: '), bits.join(' · ')), h('a', { class: 'btn sm', href: '#/labour/home' }, 'Labour home'));
 }

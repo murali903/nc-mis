@@ -94,10 +94,10 @@ async function imports() {
     });
     const payCols = (withAction) => [{ key: 'pay_date', label: 'Paid on', render: (p) => fdate(p.pay_date) },
       { key: 'voucher_no', label: 'Voucher', render: (p) => [p.voucher_no || '', h('div', { class: 'muted small' }, p.source_name)] },
-      { key: 'vendor', label: 'Vendor', render: (p) => [p.vendor, h('div', { class: 'muted small' }, p.project_code || '')] },
-      { key: 'amount', label: 'Amount', cls: 'num', render: (p) => inr(p.amount) },
+      { key: 'vendor', label: 'Vendor', render: (p) => [p.vendor, h('div', { class: 'muted small' }, p.project_code || ''), withAction && p.review_note ? h('div', { class: 'small', style: 'color:#8a5a00;max-width:340px;white-space:normal' }, p.review_note) : null] },
+      { key: 'amount', label: 'Amount', cls: 'num', render: (p) => [inr(p.amount), withAction && p.unallocated < p.amount ? h('div', { class: 'muted small' }, inr(p.unallocated) + ' left') : null] },
       { key: 'mis_reference', label: 'Reference', render: (p) => [p.mis_reference || '', p.bank_reference ? h('div', { class: 'muted small' }, p.bank_reference) : null] },
-      withAction ? { key: 'review_note', label: 'Why it waits', sortable: false } : { key: 'status_name', label: 'Status', render: (p) => [h('span', { class: 'badge ' + TONE[p.status] }, p.status_name),
+      withAction ? null : { key: 'status_name', label: 'Status', render: (p) => [h('span', { class: 'badge ' + TONE[p.status] }, p.status_name),
         p.allocations.filter((a) => !a.reversed).map((a) => h('div', { class: 'muted small' }, a.kind_name + ' ' + a.reference + ': ' + inr(a.amount)))] },
       withAction && d.can.import ? { key: 'act', label: '', sortable: false, render: (p) => h('button', { class: 'btn sm primary', onclick: (e) => { e.stopPropagation(); resolveDialog(p, d, refresh); } }, 'Resolve') } : null].filter(Boolean);
     const logCols = [{ key: 'imported_at', label: 'When', render: (r) => fdatetime(r.imported_at) }, { key: 'filename', label: 'File' }, { key: 'imported_by_name', label: 'By' },

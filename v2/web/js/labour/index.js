@@ -35,7 +35,7 @@ export function labourNav() {
   const s = L.status;
   if (!s.installed || !s.member) return [];
   return [['Labour', [
-    ['#/labour', 'Labour home', 'grid', true],
+    ['#/labour/home', 'Labour home', 'grid', true],
     ['#/labour/entry', 'Daily labour entry', 'users', !!(s.can && s.can.enter)],
     ['#/labour/board', 'DLR status board', 'grid', !!(s.can && s.can.board)],
     ['#/labour/dlr', 'DLR register' + (s.dlr_waiting ? ' (' + s.dlr_waiting + ' waiting)' : ''), 'history', !!(s.can && s.can.board) || !!s.dlr_waiting],
