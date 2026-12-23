@@ -1,6 +1,6 @@
 import { h, icon, GET, badge, inr, fdate, ago, num, section, empty, pageHead, listTable, statusLabel, periodPicker, mount, PERIODS } from './lib.js';
 import { S, can, canAny } from './state.js';
-import { labourWaiting } from './labour/index.js';
+import { labourWaiting, labourHomeCard } from './labour/index.js';
 import { donut, STATUS_COLOR } from './charts.js';
 import { budgetCard } from './pages-admin.js';
 
@@ -53,6 +53,7 @@ async function dashboardBody(q, periodKey, picker) {
   const label = periodKey ? (PERIODS.find((p) => p[0] === periodKey) || [, ''])[1].toLowerCase() : '';
   const [d, bud] = await Promise.all([GET('/dashboard' + q), canAny('po.view_company', 'indent.approve', 'admin.manage') ? GET('/budgets').catch(() => []) : []]);
   const lw = await labourWaiting();          // labour work orders and daily labour reports waiting on this person
+  const labourCard = await labourHomeCard().catch(() => null);      // today's labour entry for a Site Engineer; a way in to the labour home for the rest
   const w = d.waiting, nWait = w.indents.length + w.pos.length + w.local.length + lw.length;
   const tag = (rows, base) => rows.map((r) => ({ ...r, _href: base + r.id }));
   const m = d.more, stats = [];
@@ -121,6 +122,7 @@ async function dashboardBody(q, periodKey, picker) {
       can('indent.create') ? h('a', { class: 'btn primary', href: '#/indents/new' }, icon('plus', 16), 'New indent') : null,
       can('po.create') ? h('a', { class: 'btn', href: '#/pos/new' }, icon('plus', 16), 'New purchase order') : null),
     (can('indent.create') && !(S.me.site_ids || []).length) ? h('div', { class: 'callout info' }, icon('info'), h('div', null, h('b', null, 'Your account is not linked to a site yet. '), 'An administrator needs to assign your site and reporting line before you can raise indents. They have been notified.')) : null,
+    labourCard,
     h('div', { class: 'toolbar period-bar' }, h('span', { class: 'muted small' }, 'Show figures for'), picker),
     h('div', { class: 'stats' }, stats), h('div', { class: 'grid main-side' }, h('div', null, left, recentCard), h('div', null, right)));
 }

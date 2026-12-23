@@ -7,7 +7,7 @@ from __future__ import annotations
 from .. import db
 from ..core import Ctx
 from . import access as acc
-from . import bills, dlr, payments, wo_revisions
+from . import bills, dlr, payments, tally, wo_revisions
 from .rules import wo_state as ws
 
 
@@ -28,4 +28,4 @@ def waiting(ctx: Ctx) -> list[dict]:
     for x in d["revisions"]:
         out.append({"kind": "Labour report revision", "number": "%s %s R%d" % (x["code"], x["day"], x["revision_no"]), "what": x["reason"], "who": x["entered_by_name"] or "",
                     "value": None, "href": "#/labour/dlr/%s/%s" % (x["site_id"], x["day"])})
-    return out + wo_revisions.waiting(ctx) + payments.waiting(ctx) + bills.waiting(ctx)
+    return out + wo_revisions.waiting(ctx) + payments.waiting(ctx) + bills.waiting(ctx) + tally.waiting(ctx)

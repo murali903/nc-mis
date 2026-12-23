@@ -24,6 +24,7 @@ from ..domain.model import RuleError
 from . import access as acc
 from . import attendance as att
 from . import inputs, masters, team
+from . import paylog
 from .rules import mandays, scope
 from .rules import payments as pr
 from .rules import wo_state as ws
@@ -72,6 +73,11 @@ def exposure(ctx: Ctx, wo_id: str, skip_list_id: str | None = None) -> dict:
         billed += _d(b["paid_amount"])
         bills_due += max(ZERO, _d(b["net_payable"]) - _d(b["paid_amount"]))
         last_bill = b["doc_date"]
+    # security deposit given back (or approved to be given back) is money to the vendor too
+    sd = db.row(ctx.conn, """SELECT COALESCE(SUM(CASE WHEN status='paid' THEN paid_amount ELSE 0 END), 0) p, COALESCE(SUM(CASE WHEN status='approved' THEN amount ELSE 0 END), 0) w
+                             FROM lb_sd_releases WHERE wo_id=?""", (wo_id,))
+    billed += _d(sd["p"])
+    bills_due += _d(sd["w"])
     paid = advanced + billed
     return {"paid": paid, "recovered": recovered, "outstanding": advanced - recovered, "approved_unpaid": waiting, "committed": paid + waiting + bills_due, "last_bill": last_bill}
 
@@ -305,7 +311,7 @@ def final_approve(ctx: Ctx, list_id) -> dict:
         aid = db.new_id()
         ctx.conn.execute("""INSERT INTO lb_advances(id, company_id, site_id, wo_id, vendor_id, kind, reference, list_id, reason, amount, status, requested_by, requested_at, decided_by, decided_at)
                             VALUES (?,?,?,?,?,1,?,?,?,?,'approved',?,?,?,?)""",
-                         (aid, ctx.company_id, pl["site_id"], r["wo_id"], r["vendor_id"], r["payment_ref"], pl["id"], "Weekly payment %s to %s" % (pl["period_from"], pl["period_to"]),
+                         (aid, ctx.company_id, pl["site_id"], r["wo_id"], r["vendor_id"], r["payment_ref"], pl["id"], "Weekly payment %s to %s" % (inputs.nice_date(pl["period_from"]), inputs.nice_date(pl["period_to"])),
                           inputs.db_num(amount), pl["created_by"], pl["created_at"], ctx.id, now))
         ctx.conn.execute("UPDATE lb_payment_rows SET advance_id=? WHERE id=?", (aid, r["id"]))
     ctx.conn.execute("UPDATE lb_payment_lists SET status='approved', approved_by=?, approved_at=?, updated_at=? WHERE id=?", (ctx.id, now, now, pl["id"]))
@@ -473,6 +479,7 @@ def mark_paid(ctx: Ctx, advance_id, data: dict) -> dict:
         raise RuleError("The amount paid must be more than zero and not more than the approved Rs. %s" % core.inr(_d(r["amount"])))
     ctx.conn.execute("UPDATE lb_advances SET status='paid', paid_amount=?, pay_date=?, pay_ref=?, pay_marked_by=?, pay_marked_at=? WHERE id=?",
                      (inputs.db_num(amount), day.isoformat(), ref, ctx.id, core.now(), r["id"]))
+    paylog.screen_payment(ctx, paylog.ADVANCE, r, r["reference"], amount, day.isoformat(), ref)
     core.emit(ctx, "labour.advance.paid", "lb_advance", r["id"], ctx.id, ctx.company_id, reference=r["reference"], paid_amount=float(amount), pay_date=day.isoformat(), pay_ref=ref)
     return _advance_out(ctx, _advance(ctx, r["id"]))
 
@@ -492,11 +499,25 @@ def waiting(ctx: Ctx) -> list[dict]:
                 db.row(ctx.conn, "SELECT 1 FROM lb_payment_rows WHERE list_id=? LIMIT 1", (p["id"],))) or (p["status"] == pr.PM_APPROVED and a.can(scope.PAY_FINAL, p["site_id"]))
         if mine:
             total = sum(pr.payable(r["actual_amount"], r["hold"]) for r in db.rows(ctx.conn, "SELECT actual_amount, hold FROM lb_payment_rows WHERE list_id=?", (p["id"],)))
-            out.append({"kind": "Weekly payment list", "number": p["number"], "what": "%s, %s to %s" % (p["code"], p["period_from"], p["period_to"]), "who": _name(ctx, p["created_by"]) or "",
+            out.append({"kind": "Weekly payment list", "number": p["number"], "what": "%s, %s to %s" % (p["code"], inputs.nice_date(p["period_from"]), inputs.nice_date(p["period_to"])), "who": _name(ctx, p["created_by"]) or "",
                         "value": float(total), "href": _link(p["id"])})
     if a.can(scope.PAY_FINAL):
         for r in db.rows(ctx.conn, "SELECT * FROM lb_advances WHERE company_id=? AND status='requested' ORDER BY requested_at", (ctx.company_id,)):
             f = _wo_facts(ctx, r["wo_id"])
             out.append({"kind": "Labour advance", "number": r["reference"], "what": "%s, %s: %s" % (f["vendor"], f["number"], r["reason"] or ""), "who": _name(ctx, r["requested_by"]) or "",
                         "value": float(r["amount"]), "href": "#/labour/payments"})
+    if a.can(scope.PAY_MARK_PAID):                                # Accounts: what is approved and still has to be paid and marked as paid
+        per_list: dict = {}
+        for r in db.rows(ctx.conn, "SELECT * FROM lb_advances WHERE company_id=? AND status='approved' ORDER BY decided_at", (ctx.company_id,)):
+            if r["list_id"]:
+                g = per_list.setdefault(r["list_id"], {"n": 0, "sum": ZERO})
+                g["n"] += 1; g["sum"] += _d(r["amount"])
+            else:
+                f = _wo_facts(ctx, r["wo_id"])
+                out.append({"kind": "Advance to pay", "number": r["reference"], "what": "%s, %s: %s" % (f["vendor"], f["number"], r["reason"] or ""), "who": _name(ctx, r["decided_by"]) or "",
+                            "value": float(r["amount"]), "href": "#/labour/payments"})
+        for list_id, g in per_list.items():
+            p = db.row(ctx.conn, "SELECT p.*, s.code FROM lb_payment_lists p JOIN sites s ON s.id=p.site_id WHERE p.id=?", (list_id,))
+            out.append({"kind": "Weekly payments to pay", "number": p["number"], "what": "%s, %d payment%s still to mark as paid" % (p["code"], g["n"], "" if g["n"] == 1 else "s"),
+                        "who": _name(ctx, p["approved_by"]) or "", "value": float(g["sum"]), "href": _link(p["id"])})
     return out

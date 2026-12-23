@@ -157,6 +157,8 @@ def request_revision(ctx: Ctx, data: dict) -> dict:
         raise Forbidden("This entry belongs to another site engineer")
     if team.project_status(att._site(ctx, e["site_id"])) == "closed":
         raise RuleError("This project is closed, so nothing on it can be changed")
+    if e["locked_by_bill_id"] and e["day_status"] == ds.APPROVED:
+        raise RuleError("This entry is inside an approved RA bill, so it can no longer be revised. Correct it in the next bill.")
     ds.check_can_revise(e["day_status"], e["revision_no"], _pending(ctx, e["day_id"]) is not None, bool(e["locked_by_list_id"] or e["locked_by_bill_id"]))
     reason = inputs.text(data.get("reason"), "Reason for the revision", 300, required=True)
     no_labour = inputs.flag(data.get("no_labour"))
@@ -220,7 +222,9 @@ def decide_revision(ctx: Ctx, revision_id, approve: bool, remarks=None) -> dict:
     remarks = inputs.text(remarks, "A comment saying why it is returned" if not approve else "Remarks", 300, required=not approve)
     now = core.now()
     if approve:
-        if e["locked_by_list_id"] or e["locked_by_bill_id"]:
+        if e["locked_by_bill_id"]:
+            raise RuleError("This entry is inside an approved RA bill, so it can no longer be revised. Correct it in the next bill.")
+        if e["locked_by_list_id"]:
             raise RuleError("This day is inside an approved weekly payment list. Correct it with an adjustment in next week's list.")
         after = json.loads(r["after"])
         ctx.conn.execute("UPDATE lb_attendance_entries SET activity_note=?, nmr_purpose=?, no_labour=?, updated_at=? WHERE id=?",

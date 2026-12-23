@@ -50,6 +50,7 @@ ADVANCE_REQUEST = "advance.request"
 BILL_PREPARE = "bill.prepare"                    # make an RA bill, fill it, submit it
 BILL_CERTIFY = "bill.certify"
 SD_REQUEST = "sd.request_release"
+TALLY_VIEW = "tally.view"                        # the payables queue, the register of payments and the import log (importing itself needs PAY_MARK_PAID)
 
 _EVERYONE_BUT_SITE = {MANAGING_PARTNER, PM, QS, ACCOUNTS, VIEWER, BACKUP_APPROVER, ADMIN}
 ALLOWED: Dict[str, FrozenSet[str]] = {k: frozenset(v) for k, v in {
@@ -77,6 +78,7 @@ ALLOWED: Dict[str, FrozenSet[str]] = {k: frozenset(v) for k, v in {
     BILL_PREPARE: {QS, PM},
     BILL_CERTIFY: {PM},
     SD_REQUEST: {PM},
+    TALLY_VIEW: {ACCOUNTS, MANAGING_PARTNER, BACKUP_APPROVER, VIEWER, ADMIN},      # the administrator, to roll back an import
 }.items()}
 
 # Roles whose holders never receive a rupee value, and those who may see vendor bank details.

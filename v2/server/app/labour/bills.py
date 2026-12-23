@@ -29,7 +29,7 @@ from ..core import Ctx, Forbidden, NotFound
 from ..domain.model import RuleError
 from . import access as acc
 from . import attendance as att
-from . import inputs, masters, team, wo_revisions
+from . import inputs, masters, paylog, team, wo_revisions
 from . import work_orders as wo_mod
 from .rules import bills as br
 from .rules import mandays, scope
@@ -205,11 +205,43 @@ def _check_can_bill(ctx: Ctx, wo: dict) -> dict:
         raise RuleError("A bill is raised only on an active work order. This one is %s." % ws.STATUS_NAMES[wo["status"]].lower())
     rev = wo_mod._revision(ctx, wo)
     if rev["expiry_date"] and core.today().isoformat() > rev["expiry_date"]:
-        raise RuleError("This work order expired on %s. Revise it to extend the validity before raising a bill." % rev["expiry_date"])
+        raise RuleError("This work order expired on %s. Revise it to extend the validity before raising a bill." % inputs.nice_date(rev["expiry_date"]))
     open_bill = db.row(ctx.conn, "SELECT number FROM lb_bills WHERE wo_id=? AND status<>'approved'", (wo["id"],))
     if open_bill:
         raise RuleError("%s is not approved yet. Only one bill of a work order can be open at a time." % open_bill["number"])
     return rev
+
+
+def _check_period(start: str, end: str) -> None:
+    today = core.today().isoformat()
+    if start > today:
+        raise RuleError("The last bill of this work order runs up to %s. The next bill can be started from %s." % (inputs.nice_date(_day_before(start)), inputs.nice_date(start)))
+    if end < start or end > today:
+        raise RuleError("The period must end between %s and today" % inputs.nice_date(start))
+
+
+def _day_before(day: str) -> str:
+    return (dt.date.fromisoformat(day) - dt.timedelta(days=1)).isoformat()
+
+
+def _doc_date(value) -> str:
+    doc = att.parse_day(value, "Bill date")
+    if doc > core.today():
+        raise RuleError("The bill date cannot be in the future")
+    return doc.isoformat()
+
+
+def _check_final(ctx: Ctx, wo: dict) -> None:
+    """A final bill closes the work order, so nothing may still be on its way to the vendor: an advance asked for or approved
+    but not yet marked as paid would be paid after the last recovery and never come back."""
+    adv = db.row(ctx.conn, "SELECT reference, status FROM lb_advances WHERE wo_id=? AND status IN ('requested', 'approved') ORDER BY requested_at LIMIT 1", (wo["id"],))
+    if adv:
+        raise RuleError("Advance %s on this work order is %s. Accounts marks it as paid (it is then recovered in this bill), or it is rejected, before the final bill goes forward."
+                        % (adv["reference"], "waiting for approval" if adv["status"] == "requested" else "approved but not yet paid"))
+    row = db.row(ctx.conn, """SELECT p.number FROM lb_payment_rows r JOIN lb_payment_lists p ON p.id=r.list_id
+                              WHERE r.wo_id=? AND p.status<>'approved' AND r.hold=0 AND r.actual_amount>0 LIMIT 1""", (wo["id"],))
+    if row:
+        raise RuleError("Weekly payment list %s has a payment for this work order and is not finally approved yet. Finish or discard that list before the final bill goes forward." % row["number"])
 
 
 def start_info(ctx: Ctx, wo_id) -> dict:
@@ -237,9 +269,8 @@ def create(ctx: Ctx, data: dict) -> dict:
     _check_can_bill(ctx, wo)
     start = _next_period(ctx, wo)
     end = att.parse_day(data.get("period_to") or core.today().isoformat(), "Period to").isoformat()
-    if end < start or end > core.today().isoformat():
-        raise RuleError("The period must end between %s and today" % start)
-    doc = att.parse_day(data.get("doc_date") or core.today().isoformat(), "Bill date").isoformat()
+    _check_period(start, end)
+    doc = _doc_date(data.get("doc_date") or core.today().isoformat())
     seq = (db.row(ctx.conn, "SELECT MAX(seq) n FROM lb_bills WHERE wo_id=?", (wo["id"],))["n"] or 0) + 1
     bid, now = db.new_id(), core.now()
     number = "%s/RAB-%d" % (wo["number"], seq)
@@ -247,7 +278,7 @@ def create(ctx: Ctx, data: dict) -> dict:
                         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                      (bid, ctx.company_id, wo["site_id"], wo["id"], wo["vendor_id"], seq, number, doc, start, end, 1 if inputs.flag(data.get("is_final")) else 0, ctx.id, now, now))
     _rebuild(ctx, _bill(ctx, bid))
-    core.log(ctx.conn, "lb_bill", bid, ctx.id, "Bill started", "%s to %s" % (start, end))
+    core.log(ctx.conn, "lb_bill", bid, ctx.id, "Bill started", "%s to %s" % (inputs.nice_date(start), inputs.nice_date(end)))
     core.emit(ctx, "labour.bill.started", "lb_bill", bid, ctx.id, ctx.company_id, number=number, wo_id=wo["id"])
     return get_bill(ctx, bid)
 
@@ -268,9 +299,8 @@ def update(ctx: Ctx, bill_id, data: dict) -> dict:
     a, b = _editable(ctx, bill_id)
     wo = _wo(ctx, b["wo_id"])
     end = att.parse_day(data["period_to"], "Period to").isoformat() if data.get("period_to") else b["period_to"]
-    if end < b["period_from"] or end > core.today().isoformat():
-        raise RuleError("The period must end between %s and today" % b["period_from"])
-    doc = att.parse_day(data["doc_date"], "Bill date").isoformat() if data.get("doc_date") else b["doc_date"]
+    _check_period(b["period_from"], end)
+    doc = _doc_date(data["doc_date"]) if data.get("doc_date") else b["doc_date"]
     inv_no = inputs.text(data["vendor_invoice_no"] if "vendor_invoice_no" in data else b["vendor_invoice_no"], "Vendor invoice number", 60)
     inv_date = inputs.date(data["vendor_invoice_date"] if "vendor_invoice_date" in data else b["vendor_invoice_date"], "Vendor invoice date")
     final = inputs.flag(data["is_final"]) if "is_final" in data else bool(b["is_final"])
@@ -433,6 +463,8 @@ def _check_complete(ctx: Ctx, b: dict) -> dict:
         raise RuleError("%s is GST registered: the vendor's invoice number and date are required" % v["name"])
     if not db.row(ctx.conn, "SELECT 1 FROM lb_bill_sheets WHERE bill_id=? LIMIT 1", (b["id"],)):
         raise RuleError("Attach the measurement book: at least one sheet is needed")
+    if b["is_final"]:
+        _check_final(ctx, wo)
     lines = db.rows(ctx.conn, "SELECT * FROM lb_bill_lines WHERE bill_id=?", (b["id"],))
     if not any(_d(r["quantity"]) != 0 for r in lines) and not b["is_final"]:
         raise RuleError("This bill has no quantity in it")
@@ -537,6 +569,13 @@ def approve(ctx: Ctx, bill_id) -> dict:
     return get_bill(ctx, b["id"])
 
 
+def _not_before(day: dt.date, stamp, what: str) -> None:
+    """A payment cannot be dated before the day it was approved (the stored time is UTC; the date compared is India's)."""
+    at = core.to_ist(stamp)
+    if at and day < at.date():
+        raise RuleError("The payment date cannot be before %s (%s)" % (what, inputs.nice_date(at.date().isoformat())))
+
+
 def mark_paid(ctx: Ctx, bill_id, data: dict) -> dict:
     """Accounts records a payment against an approved bill. Several payments add up: part paid, then paid."""
     b = _bill(ctx, bill_id)
@@ -549,13 +588,15 @@ def mark_paid(ctx: Ctx, bill_id, data: dict) -> dict:
     day = att.parse_day(data.get("pay_date"), "Payment date")
     if day > core.today():
         raise RuleError("The payment date cannot be in the future")
+    _not_before(day, b["approved_at"], "the bill was approved")
     ref = inputs.text(data.get("pay_ref"), "Payment reference", 120, required=True)
     amount = inputs.money(data.get("paid_amount"), "Amount paid") if data.get("paid_amount") not in (None, "") else net - paid
     if amount <= 0 or amount > net - paid:
         raise RuleError("The amount paid must be more than zero and not more than the Rs. %s still to be paid" % br.fmt(net - paid))
     ctx.conn.execute("UPDATE lb_bills SET paid_amount=?, pay_date=?, pay_ref=?, pay_marked_by=?, pay_marked_at=? WHERE id=?",
                      (inputs.db_num(paid + amount), day.isoformat(), ref, ctx.id, core.now(), b["id"]))
-    core.log(ctx.conn, "lb_bill", b["id"], ctx.id, "Payment recorded", "Rs. %s on %s, %s" % (br.fmt(amount), day.isoformat(), ref))
+    paylog.screen_payment(ctx, paylog.BILL, b, b["number"], amount, day.isoformat(), ref)
+    core.log(ctx.conn, "lb_bill", b["id"], ctx.id, "Payment recorded", "Rs. %s on %s, %s" % (br.fmt(amount), inputs.nice_date(day.isoformat()), ref))
     core.emit(ctx, "labour.bill.paid", "lb_bill", b["id"], ctx.id, ctx.company_id, number=b["number"], paid=float(amount), pay_date=day.isoformat(), pay_ref=ref)
     return get_bill(ctx, b["id"])
 
@@ -604,8 +645,9 @@ def get_bill(ctx: Ctx, bill_id) -> dict:
                                                     "recoverable_from_vendor", "sd_pct", "gst_rate", "tds_rate")}
     out["computation"]["problem"] = f["problem"]
     out["recovery_asked"] = float(b["recovery_asked"]) if b["recovery_asked"] is not None else None
-    done_before = sum((x["amount"] for x in before.values()), ZERO)
-    this_a = sum((_d(x["amount"]) for x in parts["a"]), ZERO)
+    # every part counts as work done: work order items, extra items and rate differences (the same gross the computation uses)
+    done_before = _d(db.row(ctx.conn, "SELECT COALESCE(SUM(gross_amount), 0) g FROM lb_bills WHERE wo_id=? AND status='approved' AND seq<?", (wo["id"], b["seq"]))["g"])
+    this_a = f["gross_amount"]
     sd = sd_position(ctx, wo["id"])
     outstanding = advance_outstanding(ctx, wo["id"])
     out["position"] = {"work_previous": float(done_before), "work_this": float(this_a), "work_cumulative": float(done_before + this_a),
@@ -720,8 +762,10 @@ def mark_release_paid(ctx: Ctx, release_id, data: dict) -> dict:
     day = att.parse_day(data.get("pay_date"), "Payment date")
     if day > core.today():
         raise RuleError("The payment date cannot be in the future")
+    _not_before(day, r["decided_at"], "the release was approved")
     ref = inputs.text(data.get("pay_ref"), "Payment reference", 120, required=True)
     ctx.conn.execute("UPDATE lb_sd_releases SET status='paid', paid_amount=amount, pay_date=?, pay_ref=?, pay_marked_by=?, pay_marked_at=? WHERE id=?", (day.isoformat(), ref, ctx.id, core.now(), r["id"]))
+    paylog.screen_payment(ctx, paylog.SD_RELEASE, r, r["reference"], _d(r["amount"]), day.isoformat(), ref)
     core.emit(ctx, "labour.sd_release.paid", "lb_sd_release", r["id"], ctx.id, ctx.company_id, reference=r["reference"], pay_date=day.isoformat(), pay_ref=ref)
     return _release_out(ctx, _release(ctx, r["id"]))
 
@@ -734,10 +778,17 @@ def waiting(ctx: Ctx) -> list[dict]:
         mine = (b["status"] == br.SUBMITTED and a.sees_project(b["site_id"]) and a.can(scope.BILL_CERTIFY, b["site_id"])) or (b["status"] == br.CERTIFIED and a.can(scope.PAY_FINAL, b["site_id"]))
         if mine:
             f, v = _figures(ctx, b, strict=False), _vendor(ctx, b["vendor_id"])
-            out.append({"kind": "RA bill", "number": b["number"], "what": "%s, %s to %s" % (v["name"], b["period_from"], b["period_to"]), "who": _name(ctx, b["submitted_by"]) or "",
+            out.append({"kind": "RA bill", "number": b["number"], "what": "%s, %s to %s" % (v["name"], inputs.nice_date(b["period_from"]), inputs.nice_date(b["period_to"])), "who": _name(ctx, b["submitted_by"]) or "",
                         "value": float(f["net_payable"]), "href": _link(b["id"])})
     if a.can(scope.PAY_FINAL):
         for r in db.rows(ctx.conn, "SELECT * FROM lb_sd_releases WHERE company_id=? AND status='requested' ORDER BY requested_at", (ctx.company_id,)):
             out.append({"kind": "SD release", "number": r["reference"], "what": "%s: %s" % (_vendor(ctx, r["vendor_id"])["name"], r["reason"]), "who": _name(ctx, r["requested_by"]) or "",
+                        "value": float(r["amount"]), "href": "#/labour/bills"})
+    if a.can(scope.PAY_MARK_PAID):                                # Accounts: approved bills and SD releases still to be paid
+        for b in db.rows(ctx.conn, "SELECT * FROM lb_bills WHERE company_id=? AND status='approved' AND net_payable>paid_amount ORDER BY approved_at", (ctx.company_id,)):
+            out.append({"kind": "RA bill to pay", "number": b["number"], "what": "%s%s" % (_vendor(ctx, b["vendor_id"])["name"], ", part paid" if _d(b["paid_amount"]) > 0 else ""),
+                        "who": _name(ctx, b["approved_by"]) or "", "value": float(_d(b["net_payable"]) - _d(b["paid_amount"])), "href": _link(b["id"])})
+        for r in db.rows(ctx.conn, "SELECT * FROM lb_sd_releases WHERE company_id=? AND status='approved' ORDER BY decided_at", (ctx.company_id,)):
+            out.append({"kind": "SD release to pay", "number": r["reference"], "what": "%s: %s" % (_vendor(ctx, r["vendor_id"])["name"], r["reason"]), "who": _name(ctx, r["decided_by"]) or "",
                         "value": float(r["amount"]), "href": "#/labour/bills"})
     return out

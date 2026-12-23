@@ -14,7 +14,7 @@ from fastapi.responses import Response
 
 from .. import db
 from ..core import NotFound
-from . import access, attendance, bills, dlr, inbox, masters, payments, wo_revisions, pdf, register as reg, reminders, sheets, team, vendors, work_orders
+from . import access, attendance, bills, dlr, home, inbox, masters, payments, wo_revisions, pdf, register as reg, reminders, sheets, tally, team, vendors, work_orders
 
 PREFIX = "/api/labour"
 
@@ -424,6 +424,64 @@ def register(app: FastAPI, app_read, app_write) -> None:
         if action == "paid":
             return write(request, lambda ctx: bills.mark_release_paid(ctx, release_id, data))
         return write(request, lambda ctx: bills.decide_release(ctx, release_id, action == "approve", data.get("remarks")))
+
+    # ------------------------------------------------------------------ home screen
+    @app.get(PREFIX + "/home")
+    def labour_home(request: Request):
+        return read(request, home.summary)
+
+    # ------------------------------------------------------------------ payables queue and the Tally import
+    XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    @app.get(PREFIX + "/payables")
+    def labour_payables(request: Request):
+        return read(request, tally.queue)
+
+    @app.get(PREFIX + "/payables/export")
+    def labour_payables_export(request: Request):
+        blob, name = read(request, tally.queue_xlsx)
+        return Response(content=blob, media_type=XLSX, headers={"Content-Disposition": 'attachment; filename="%s.xlsx"' % name, "Cache-Control": "no-store"})
+
+    @app.get(PREFIX + "/tally/template")
+    def labour_tally_template(request: Request):
+        blob, name = read(request, tally.template_xlsx)
+        return Response(content=blob, media_type=XLSX, headers={"Content-Disposition": 'attachment; filename="%s.xlsx"' % name, "Cache-Control": "no-store"})
+
+    @app.get(PREFIX + "/tally")
+    def labour_tally(request: Request):
+        return read(request, tally.overview)
+
+    @app.post(PREFIX + "/tally/preview")
+    async def labour_tally_preview(request: Request, file: UploadFile = File(...)):
+        blob = await file.read(tally.MAX_FILE + 1)
+        return read(request, lambda ctx: tally.preview(ctx, file.filename or "", blob))
+
+    @app.post(PREFIX + "/tally/import")
+    async def labour_tally_import(request: Request, file: UploadFile = File(...)):
+        blob = await file.read(tally.MAX_FILE + 1)
+        return write(request, lambda ctx: tally.confirm(ctx, file.filename or "", blob))
+
+    @app.post(PREFIX + "/tally/manual")
+    def labour_tally_manual(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: tally.manual(ctx, data))
+
+    @app.post(PREFIX + "/tally/payments/{payment_id}/{action}")
+    def labour_tally_payment(payment_id: str, action: str, request: Request, data: dict = Body(default={})):
+        if action == "resolve":
+            return write(request, lambda ctx: tally.resolve(ctx, payment_id, data))
+        if action == "not-labour":
+            return write(request, lambda ctx: tally.not_labour(ctx, payment_id, data.get("remarks")))
+        if action == "reopen":
+            return write(request, lambda ctx: tally.reopen(ctx, payment_id))
+        raise NotFound("Unknown action")
+
+    @app.post(PREFIX + "/tally/allocations/{allocation_id}/reverse")
+    def labour_tally_reverse(allocation_id: str, request: Request, data: dict = Body(default={})):
+        return write(request, lambda ctx: tally.reverse(ctx, allocation_id, data.get("remarks")))
+
+    @app.post(PREFIX + "/tally/imports/{import_id}/rollback")
+    def labour_tally_rollback(import_id: str, request: Request, data: dict = Body(default={})):
+        return write(request, lambda ctx: tally.rollback(ctx, import_id, data.get("remarks")))
 
     # ------------------------------------------------------------------ timed notices (called by a scheduler, not by a person)
     def labour_cron(job: str, request: Request):

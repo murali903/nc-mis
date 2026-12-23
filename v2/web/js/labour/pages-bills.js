@@ -6,7 +6,7 @@ import { L } from './state.js';
 export const billRoutes = [['/labour/bills', home], ['/labour/bills/:id', one]];
 
 const TONE = { draft: 'neutral', submitted: 'warn', certified: 'warn', approved: 'success' };
-const PAY_TONE = { unpaid: 'info', part: 'warn', paid: 'success', none: 'neutral' };
+const PAY_TONE = { unpaid: 'info', part: 'warn', paid: 'success', none: 'neutral', owed: 'danger' };
 const REL_TONE = { requested: 'warn', approved: 'info', rejected: 'neutral', paid: 'success' };
 const statusBadge = (b) => [h('span', { class: 'badge ' + (TONE[b.status] || 'neutral') }, b.status_name),
   b.pay_status ? h('span', { class: 'badge ' + PAY_TONE[b.pay_status], style: 'margin-left:6px' }, b.pay_status_name) : null];
@@ -35,7 +35,7 @@ async function home() {
     const billCols = [{ key: 'number', label: 'Bill', render: (b) => [h('strong', null, b.number), b.is_final ? h('span', { class: 'badge neutral', style: 'margin-left:6px' }, 'Final') : null] },
       { key: 'vendor', label: 'Vendor', render: (b) => [b.vendor, h('div', { class: 'muted small' }, b.project_code)] },
       { key: 'period_to', label: 'Period', render: (b) => fdate(b.period_from) + ' to ' + fdate(b.period_to) },
-      { key: 'gross_amount', label: 'Work this bill', cls: 'num', render: (b) => rupees(b.gross_amount) }, { key: 'net_payable', label: 'Net payable', cls: 'num', render: (b) => rupees(b.net_payable) },
+      { key: 'gross_amount', label: 'Work this bill', cls: 'num', render: (b) => rupees(b.gross_amount) }, { key: 'net_payable', label: 'Net payable', cls: 'num', render: (b) => (b.net_payable < 0 ? ['Vendor owes', h('br'), inr(-b.net_payable)] : rupees(b.net_payable)) },
       { key: 'status_name', label: 'Status', render: statusBadge }];
     const relCols = (actions) => [{ key: 'reference', label: 'Reference', render: (r) => h('strong', null, r.reference) }, { key: 'vendor', label: 'Vendor', render: (r) => [r.vendor, h('div', { class: 'muted small' }, r.wo_number)] },
       { key: 'reason', label: 'Reason', sortable: false }, { key: 'amount', label: 'Amount', cls: 'num', render: (r) => inr(r.amount) },
@@ -129,6 +129,8 @@ async function one({ id }) {
     const final = h('input', { type: 'checkbox', checked: b.is_final, disabled: !edit }), remarks = h('textarea', { rows: 2, maxlength: 1000, disabled: !edit }, b.remarks || '');
     const recovery = h('input', { type: 'number', step: 'any', min: 0, value: b.recovery_asked == null ? '' : b.recovery_asked, placeholder: 'All that can be recovered', style: 'width:200px', disabled: !edit });
     const save = h('button', { class: 'btn primary' }, 'Save');
+    const lockRecovery = () => { recovery.disabled = !edit || final.checked; if (final.checked) { recovery.value = ''; recovery.placeholder = 'Final bill: everything outstanding'; } else recovery.placeholder = 'All that can be recovered'; };
+    final.addEventListener('change', lockRecovery); lockRecovery();
     const body = () => ({ doc_date: docDate.value, period_to: periodTo.value, vendor_invoice_no: invNo.value, vendor_invoice_date: invDate.value, is_final: final.checked, remarks: remarks.value,
       recovery_asked: recovery.value, lines: inputs.map((x) => ({ id: x.id, quantity: x.q.value, note: x.note.value })),
       extras: extras.map((x) => ({ description: x.d.value, unit: x.u.value, quantity: x.q.value, rate: x.r.value, note: x.n.value })),
@@ -222,7 +224,7 @@ export async function billsCard(wo, done) {
     d.bills.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
       h('thead', null, h('tr', null, h('th', null, 'Bill'), h('th', null, 'Period'), h('th', { class: 'num' }, 'Work this bill'), h('th', { class: 'num' }, 'Net payable'), h('th', null, 'Status'))),
       h('tbody', null, d.bills.map((b) => h('tr', { style: 'cursor:pointer', onclick: () => { location.hash = billHref(b.id); } }, h('td', null, h('strong', null, b.number), b.is_final ? ' (final)' : ''),
-        h('td', null, fdate(b.period_from) + ' to ' + fdate(b.period_to)), h('td', { class: 'num' }, rupees(b.gross_amount)), h('td', { class: 'num' }, rupees(b.net_payable)), h('td', null, statusBadge(b)))))))
+        h('td', null, fdate(b.period_from) + ' to ' + fdate(b.period_to)), h('td', { class: 'num' }, rupees(b.gross_amount)), h('td', { class: 'num' }, b.net_payable < 0 ? 'Vendor owes ' + inr(-b.net_payable) : rupees(b.net_payable)), h('td', null, statusBadge(b)))))))
       : h('p', { class: 'muted' }, 'No bill on this work order yet.'),
     d.sd_releases.length ? h('p', { class: 'small', style: 'margin-top:8px' }, 'SD releases: ' + d.sd_releases.map((r) => r.reference + ' ' + inr(r.amount) + ' (' + r.status_name.toLowerCase() + ')').join('; ')) : null,
     !d.can_create && d.cannot_create_reason && !d.bills.some((b) => b.status !== 'approved') ? h('p', { class: 'muted small' }, d.cannot_create_reason) : null,

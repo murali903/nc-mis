@@ -72,6 +72,7 @@ MONEY_KEYS = frozenset({
     "tds_rate", "gst_rate", "wo_limit", "wo_unlimited", "budget", "recommended_amount", "actual_amount",
     "advance_outstanding", "paid_to_date", "net_payable", "rate_per_person", "paid_amount", "recovered_amount", "committed", "list_total",
     "debit_amount", "gross_amount", "gst_amount", "recovery_amount", "recovery_asked", "sd_amount", "tds_amount", "sd_held", "sd_released", "sd_outstanding",
+    "payables_total", "week_total", "matched_amount", "review_amount", "unallocated",
 })
 BANK_KEYS = frozenset({"bank_account_name", "bank_account_no", "bank_ifsc", "bank_name"})
 

@@ -13,7 +13,8 @@ Example from the requirements: gross 2,00,000, no GST, SD 5% = 10,000, TDS 1% = 
 1,20,000, debits 3,000: net payable 65,000.
 
 Recovery is never more than the advance outstanding and is capped so that the net payable does not go
-below zero. On a final bill the cap is lifted, and a negative net is "recoverable from the vendor".
+below zero. On a final bill the cap is lifted, all of the outstanding advance is recovered whatever was
+asked for, and a negative net is "recoverable from the vendor".
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ DRAFT, SUBMITTED, CERTIFIED, APPROVED = "draft", "submitted", "certified", "appr
 STATUS_NAMES = {DRAFT: "Draft", SUBMITTED: "Submitted, waiting for the project manager", CERTIFIED: "Certified, waiting for final approval", APPROVED: "Approved"}
 OPEN = (DRAFT, SUBMITTED, CERTIFIED)
 DEBIT_CATEGORIES = {"material_wastage": "Material wastage", "tools_and_tackle": "Tools and tackle", "rework": "Rework", "penalty": "Penalty", "other": "Other"}
-PAY_NAMES = {"unpaid": "To be paid", "part": "Part paid", "paid": "Paid", "none": "Nothing to pay"}
+PAY_NAMES = {"unpaid": "To be paid", "part": "Part paid", "paid": "Paid", "none": "Nothing to pay", "owed": "Vendor owes money"}
 ZERO = Decimal(0)
 CENT = Decimal("0.01")
 
@@ -50,7 +51,7 @@ def compute(gross, gst_rate, gst_registered: bool, sd_pct, tds_rate, advance_out
     outstanding = max(ZERO, money(advance_outstanding))
     before = c - d - e - g
     most = outstanding if is_final else min(outstanding, max(ZERO, before))
-    if recovery_asked is None:
+    if recovery_asked is None or is_final:                        # a final bill always recovers everything outstanding
         f = most
     else:
         f = money(recovery_asked)
@@ -98,6 +99,8 @@ def q(d: Decimal) -> str:
 
 
 def pay_status(net: Decimal, paid: Decimal) -> str:
-    if net <= 0:
+    if net < 0:
+        return "owed"                                             # a final bill where the vendor has to return money
+    if net == 0:
         return "none"
     return "paid" if paid >= net else ("part" if paid > 0 else "unpaid")

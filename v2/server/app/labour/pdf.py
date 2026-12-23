@@ -235,7 +235,7 @@ def bill_pdf(ctx: Ctx, bill_id) -> tuple[bytes, str]:
                                                     ("Vendor invoice", " ".join(x for x in (d["vendor_invoice_no"], fdate(d["vendor_invoice_date"]) if d["vendor_invoice_date"] else None) if x))], W / 2 - 2 * mm)),
               Spacer(1, 3 * mm), P("PART A: WORK ORDER ITEMS", "label")]
     head = [("Item", False), ("Unit", False), ("Rate", True), ("Till previous", True), ("This bill", True), ("Cumulative", True), ("Amount this bill", True)]
-    widths = [W - 14 * mm - 22 * mm - 3 * 22 * mm - 30 * mm, 14 * mm, 22 * mm, 22 * mm, 22 * mm, 22 * mm, 30 * mm]
+    widths = [W - 20 * mm - 22 * mm - 3 * 20 * mm - 30 * mm, 20 * mm, 22 * mm, 20 * mm, 20 * mm, 20 * mm, 30 * mm]
     story.append(pdfdocs._table(head, [[ln["description"], ln["unit"] or "", inr(ln["rate"]), num(ln["previous_quantity"]), num(ln["quantity"]), num(ln["cumulative_quantity"]), inr(ln["amount"])]
                                        for ln in d["lines"]], widths))
     for title, rows in (("PART B: EXTRA ITEMS", d["extras"]), ("PART C: RATE DIFFERENCE", d["rate_differences"])):
@@ -243,7 +243,7 @@ def bill_pdf(ctx: Ctx, bill_id) -> tuple[bytes, str]:
             story += [Spacer(1, 3 * mm), P(title, "label"),
                       pdfdocs._table([("Item", False), ("Unit", False), ("Quantity", True), ("Rate", True), ("Amount", True)],
                                      [["%s\n%s" % (x["description"], x["note"] or ""), x["unit"] or "", num(x["quantity"]), inr(x["rate"]), inr(x["amount"])] for x in rows],
-                                     [W - 16 * mm - 24 * mm - 26 * mm - 30 * mm, 16 * mm, 24 * mm, 26 * mm, 30 * mm])]
+                                     [W - 20 * mm - 24 * mm - 26 * mm - 30 * mm, 20 * mm, 24 * mm, 26 * mm, 30 * mm])]
     comp = [["A", "Gross value of work this bill", inr(c["gross_amount"])], ["B", "GST %s%%" % num(c["gst_rate"]), inr(c["gst_amount"])], ["C", "Bill total (A + B)", inr(c["bill_total"])],
             ["D", "Security deposit retained %s%%" % num(c["sd_pct"]), inr(c["sd_amount"])], ["E", "TDS %s%%" % num(c["tds_rate"]), inr(c["tds_amount"])],
             ["F", "Advance recovered", inr(c["recovery_amount"])], ["G", "Debit recoveries", inr(c["debit_amount"])]]

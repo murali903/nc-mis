@@ -34,7 +34,7 @@ class Arithmetic(Case):
         self.assertEqual(br.compute(100000, 18, False, 0, 0, 0, None, 0, False)["bill_total"], 100000)
 
 
-class Bills(Case):
+class BillCase(Case):
     """Mandal's work order: 100 sq m at Rs 300, 50 Carpenter man-days at Rs 900 on daily wages. SD 5%.
     Accounts has given the vendor TDS 1%. Three approved days with 2 carpenters on daily wages each."""
 
@@ -66,6 +66,8 @@ class Bills(Case):
         pay.decide_advance(self.as_("md"), a["id"], True)
         return pay.mark_paid(self.as_("acc"), a["id"], {"pay_date": day(), "pay_ref": "UTR1"})
 
+
+class Bills(BillCase):
     def test_a_new_bill_is_filled_from_the_work_order_and_the_daily_labour_reports(self):
         b = bills.create(self.as_("qs"), {"wo_id": self.wo, "period_to": day()})
         self.assertEqual((b["number"], b["status"], b["period_from"], b["period_to"]), ("CIF/WO/001/RAB-1", "draft", day(-3), day()))
@@ -227,12 +229,66 @@ class Bills(Case):
         b = self.bill(is_final=True)
         self.assertEqual((b["computation"]["recovery_amount"], b["computation"]["net_payable"], b["computation"]["recoverable_from_vendor"]), (30000.0, -13644.0, 13644.0))
         d = self.approve(b)
-        self.assertEqual((d["pay_status"], wo.get_work_order(self.as_("pm"), self.wo)["status"]), ("none", "closed"))
+        self.assertEqual((d["pay_status"], d["pay_status_name"], wo.get_work_order(self.as_("pm"), self.wo)["status"]), ("owed", "Vendor owes money", "closed"))
         self.assertEqual(att.my_day(self.as_("se1"), "cif", day())["work_orders"], [])              # no more entry on a closed work order
         with self.assertRaises(RuleError):
             bills.create(self.as_("qs"), {"wo_id": self.wo, "period_to": day()})
         r = bills.request_release(self.as_("pm"), {"wo_id": self.wo, "amount": 870, "reason": "Defect period over"})      # only SD release remains
         self.assertEqual(r["reference"], "SDR/CIF/0001")
+
+    def test_final_bill_always_recovers_everything_whatever_recovery_was_asked(self):
+        self.advance(30000)
+        b = self.bill(is_final=True)
+        b = bills.update(self.as_("qs"), b["id"], {"recovery_asked": 100})
+        self.assertEqual(b["computation"]["recovery_amount"], 30000.0)
+        self.assertEqual(br.compute(100000, 0, False, 5, 1, 500000, D(10), 0, True)["recovery_amount"], 500000)
+
+    def test_final_bill_waits_while_an_advance_is_asked_for_or_not_yet_paid(self):
+        a = pay.request_advance(self.as_("pm"), {"wo_id": self.wo, "amount": 5000, "reason": "Festival"})
+        b = self.bill(is_final=True)
+        self.sheet(b)
+        with self.assertRaisesRegex(RuleError, "waiting for approval"):
+            bills.submit(self.as_("qs"), b["id"])
+        pay.decide_advance(self.as_("md"), a["id"], True)
+        with self.assertRaisesRegex(RuleError, "approved but not yet paid"):
+            bills.submit(self.as_("qs"), b["id"])
+        pay.mark_paid(self.as_("acc"), a["id"], {"pay_date": day(), "pay_ref": "U"})
+        d = bills.submit(self.as_("qs"), b["id"])
+        self.assertEqual((d["status"], d["computation"]["recovery_amount"]), ("submitted", 5000.0))
+
+    def test_bill_date_cannot_be_in_the_future_and_a_payment_cannot_be_dated_before_the_approval(self):
+        with self.assertRaisesRegex(RuleError, "future"):
+            bills.create(self.as_("qs"), {"wo_id": self.wo, "period_to": day(), "doc_date": day(3)})
+        b = self.bill()
+        with self.assertRaisesRegex(RuleError, "future"):
+            bills.update(self.as_("qs"), b["id"], {"doc_date": day(1)})
+        d = self.approve(b)
+        with self.assertRaisesRegex(RuleError, "before the bill was approved"):
+            bills.mark_paid(self.as_("acc"), d["id"], {"pay_date": day(-5), "pay_ref": "U"})
+        with self.assertRaisesRegex(RuleError, "The next bill can be started from"):
+            bills.create(self.as_("qs"), {"wo_id": self.wo})
+
+    def test_position_counts_extra_items_as_work_done(self):
+        b = self.bill()
+        b = bills.update(self.as_("qs"), b["id"], {"extras": [{"description": "Scaffold", "unit": "no", "quantity": 2, "rate": 500, "note": "As instructed"}]})
+        self.assertEqual(b["position"]["work_this"], b["computation"]["gross_amount"])
+
+    def test_an_entry_inside_an_approved_bill_says_so_when_someone_tries_to_revise_it(self):
+        self.approve(self.bill())
+        e = att.my_day(self.as_("se1"), "cif", day())["work_orders"][0]["entry"]
+        with self.assertRaisesRegex(RuleError, "RA bill"):
+            dlr.request_revision(self.as_("se1"), {"entry_id": e["id"], "reason": "x", "lines": []})
+
+    def test_accounts_sees_what_is_approved_and_still_to_be_paid(self):
+        a = pay.request_advance(self.as_("pm"), {"wo_id": self.wo, "amount": 5000, "reason": "Festival"})
+        pay.decide_advance(self.as_("md"), a["id"], True)
+        d = self.approve(self.bill())
+        kinds = lambda who: sorted((x["kind"], x["number"]) for x in inbox.waiting(self.as_(who)))
+        self.assertEqual(kinds("acc"), [("Advance to pay", "ADV/CIF/0001"), ("RA bill to pay", d["number"])])
+        self.assertEqual([k for k in kinds("pm") if "to pay" in k[0]], [])
+        pay.mark_paid(self.as_("acc"), a["id"], {"pay_date": day(), "pay_ref": "U"})
+        bills.mark_paid(self.as_("acc"), d["id"], {"pay_date": day(), "pay_ref": "U"})
+        self.assertEqual(kinds("acc"), [])
 
     def test_accounts_records_payments_part_then_full(self):
         d = self.approve(self.bill())
