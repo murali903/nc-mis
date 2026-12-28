@@ -4,6 +4,8 @@ a person is not sent the same notice twice.
 
   entry    (9:30)   every Site Engineer with vendors not filled today is told which
   board    (10:00)  the PM and QS of each project are told how many engineers are done and pending
+  late     (any time, call every 15 minutes)  once the "DLR entry due by" time set in Labour settings has
+                    passed, every Site Engineer still pending is told in the app and by WhatsApp
   daily    (10:00 next day and after)  missing DLRs of past dates go to the PM and the Managing Partner;
                     days still waiting for confirmation go to whoever confirms them; provisional
                     entries older than a week go to the PM and QS
@@ -17,9 +19,9 @@ from types import SimpleNamespace
 
 from .. import core, db
 from . import attendance as att
-from . import mailer, register, schema, team
+from . import mailer, masters, register, schema, team, whatsapp
 
-JOBS = ("entry", "board", "daily")
+JOBS = ("entry", "board", "daily", "late")
 PROVISIONAL_DAYS = 7
 
 
@@ -43,6 +45,7 @@ def run(conn, job: str) -> dict:
     if job not in JOBS or not schema.installed(conn):
         return {"job": job, "sent": 0, "ran": False}
     today, sent = core.today(), 0
+    messages: list = []          # WhatsApp messages, sent by the caller after the database work is committed
     for co in db.rows(conn, "SELECT id FROM companies"):
         ctx = SimpleNamespace(conn=conn, company_id=co["id"], members=core.build_members(conn, co["id"]), id=None)
         partners = [r["member_id"] for r in db.rows(conn, "SELECT g.member_id FROM lb_global_roles g JOIN members m ON m.id=g.member_id WHERE m.company_id=? AND g.role='managing_partner'", (co["id"],))]
@@ -64,6 +67,16 @@ def run(conn, job: str) -> dict:
                     mark = "DLR status for %s today" % site["code"]
                     done = len([r for r in rows if r["done"]])
                     sent += _once(conn, _team(conn, site["id"], ("pm", "qs")), mark, "%s: %d of %d site engineers done, %d pending" % (mark, done, len(rows), len(rows) - done), board_link)
+            if job == "late" and not (day_row and day_row["status"] != "open") and core.ist().strftime("%H:%M") >= masters.setting(ctx, co["id"], "dlr_entry_due"):
+                rows, _, _ = att.engineer_rows(ctx, site["id"], today)
+                for r in rows:
+                    if r["assigned"] and r["pending"] and not r["absent"]:
+                        mark = "Labour count is late for %s on %s" % (site["code"], today.isoformat())
+                        text = "%s: %s" % (mark, ", ".join(p["vendor"] for p in r["pending"]))
+                        if _once(conn, [r["member_id"]], mark, text, "#/labour/entry/%s/%s" % (site["id"], today.isoformat())):
+                            sent += 1
+                            phone = db.row(conn, "SELECT phone FROM members WHERE id=?", (r["member_id"],))["phone"]
+                            messages.append((phone, text))
             if job == "daily":
                 gaps = register.missing_for(ctx, site, today)
                 if gaps:
@@ -86,4 +99,7 @@ def run(conn, job: str) -> dict:
                     mark = "Provisional labour on %s" % site["code"]
                     sent += _once(conn, _team(conn, site["id"], ("pm", "qs")), mark,
                                   "%s: %d entr%s older than %d days with no approved work order" % (mark, old, "y" if old == 1 else "ies", PROVISIONAL_DAYS), "#/labour/work-orders")
-    return {"job": job, "sent": sent, "ran": True}
+    out = {"job": job, "sent": sent, "ran": True}
+    if messages:
+        out["messages"] = messages
+    return out

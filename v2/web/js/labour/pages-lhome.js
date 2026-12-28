@@ -39,6 +39,9 @@ function partner(p, waiting) {
     p.week_payments.map((w) => h('tr', go('#/labour/payments/' + w.list_id), h('td', null, h('strong', null, w.project_code), h('div', { class: 'muted small' }, w.project_name)), h('td', null, w.number),
       h('td', null, fdate(w.period_from) + ' to ' + fdate(w.period_to)), h('td', null, h('span', { class: 'badge ' + (w.status === 'approved' ? 'success' : 'warn') }, w.status_name)), h('td', { class: 'num' }, inr(w.list_total)))))
     : h('p', { class: 'muted' }, 'No weekly payment list in the last ten days.')),
+  p.vendor_approvals.length ? section('Vendors waiting for your approval (' + p.vendor_approvals.length + ')', table([['Vendor'], ['Type'], ['Number'], ['Project'], ['Amount', 'num']],
+    p.vendor_approvals.map((g) => g.items.map((i, n) => h('tr', null, h('td', null, n ? '' : [h('strong', null, g.vendor), g.total ? h('div', { class: 'muted small' }, 'Total ' + inr(g.total)) : null]),
+      h('td', null, i.kind), h('td', null, h('a', { href: i.href }, i.number)), h('td', null, i.project_code), h('td', { class: 'num' }, i.amount == null ? '' : inr(i.amount))))))) : null,
   p.advances.length ? section('Advance outstanding per project', table([['Project'], ['Outstanding', 'num']],
     p.advances.map((a) => h('tr', null, h('td', null, h('strong', null, a.project_code), h('div', { class: 'muted small' }, a.project_name)), h('td', { class: 'num' }, inr(a.advance_outstanding)))))) : null,
   missingCard(p.missing_dlr)];

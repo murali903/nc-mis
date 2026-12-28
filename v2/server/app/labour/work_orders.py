@@ -14,7 +14,7 @@ from __future__ import annotations
 import datetime as dt
 from decimal import Decimal
 
-from .. import core, db
+from .. import pdfdocs, core, db
 from ..core import Ctx, Forbidden, NotFound
 from ..domain.model import RuleError
 from . import access as acc
@@ -190,6 +190,34 @@ def get_work_order(ctx: Ctx, wo_id: str) -> dict:
     return _detail(ctx, a, wo)
 
 
+def _gst(ctx: Ctx, wo: dict) -> dict | None:
+    v = db.row(ctx.conn, "SELECT gst_registered, gstin, gst_rate FROM lb_vendors WHERE id=?", (wo["vendor_id"],))
+    if not v or not v["gst_registered"]:
+        return None
+    office = pdfdocs._site_office(ctx.conn, wo["site_id"])
+    co = pdfdocs._company(ctx)
+    return {"company_gstin": (office or {}).get("gstin") or co.get("gstin"), "vendor_gstin": v["gstin"], "rate": float(v["gst_rate"] or 0)}
+
+
+def approver(ctx: Ctx, wo: dict, value: Decimal) -> dict | None:
+    """Who approved the order, or who will: {name, designation, pending}. None when it cannot be worked out."""
+    pending = wo["status"] not in (ws.ACTIVE, ws.CLOSED)
+    if not pending:
+        who = wo["decided_by"]
+    elif wo["status"] == ws.PENDING:
+        who = wo["waiting_on"]
+    elif wo["status"] == ws.DRAFT and wo["in_charge_id"] in ctx.members and value > 0:
+        try:
+            r = routing.route(wo["in_charge_id"], value, ctx.members, limits(ctx))
+            who = r.approver.id if r.approver else wo["in_charge_id"]      # no approver: within the PM's own limit
+        except RuleError:
+            return None
+    else:
+        return None
+    m = db.row(ctx.conn, "SELECT m.name, r.name role FROM members m LEFT JOIN roles r ON r.company_id=m.company_id AND r.key=m.role_key WHERE m.id=?", (who,)) if who else None
+    return {"name": m["name"], "designation": m["role"] or "", "pending": pending} if m else None
+
+
 def _detail(ctx: Ctx, a: scope.Access, wo: dict) -> dict:
     rev = _revision(ctx, wo)
     sites, heads, vendors = _lookups(ctx)
@@ -202,6 +230,8 @@ def _detail(ctx: Ctx, a: scope.Access, wo: dict) -> dict:
         "weekly_advance_per_person": float(rev["weekly_advance_per_person"]) if rev["weekly_advance_per_person"] is not None else None,
         "sd_pct": float(rev["sd_pct"]) if rev["sd_pct"] is not None else None, "terms": rev["terms"],
         "vendor_status": vendors[wo["vendor_id"]]["status"],
+        "approver": approver(ctx, wo, value),
+        "gst": _gst(ctx, wo),
         "in_charge_id": wo["in_charge_id"], "in_charge_name": _name(ctx, wo["in_charge_id"]),
         "submitted_by_name": _name(ctx, wo["submitted_by"]), "submitted_at": wo["submitted_at"],
         "decided_by_name": _name(ctx, wo["decided_by"]), "decided_at": wo["decided_at"], "last_remarks": wo["last_remarks"],

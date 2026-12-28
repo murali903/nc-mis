@@ -65,6 +65,36 @@ def _missing(ctx: Ctx, site_id: str, day: dt.date, entries: list[dict]) -> list[
     return [{"wo_id": w, "number": orders[w]["number"], "vendor": orders[w]["vendor"], "engineer_id": m, "engineer_name": att._name(ctx, m)} for w, m in gaps]
 
 
+# ------------------------------------------------------------------ returning an entry
+def returned_note(ctx: Ctx, entry_id: str) -> str | None:
+    """The comment an entry was returned with, while it is still to be corrected. Read from the history, so no new column."""
+    t = db.row(ctx.conn, "SELECT action, remarks FROM timeline WHERE entity_type='lb_entry' AND entity_id=? ORDER BY id DESC LIMIT 1", (entry_id,))
+    return t["remarks"] if t and t["action"] == "Returned" else None
+
+
+def return_entry(ctx: Ctx, entry_id, data: dict) -> dict:
+    """Sends an entry of an open day back to the site engineer with what is wrong."""
+    e = _entry_with_day(ctx, entry_id)
+    a = acc.load(ctx)
+    entries = _entries(ctx, e["day_id"])
+    _may_view(ctx, a, e["site_id"], entries, "return a daily labour entry")
+    if team.project_status(att._site(ctx, e["site_id"])) == "closed":
+        raise RuleError("This project is closed, so nothing on it can be changed")
+    if not _can_confirm(ctx, e["engineer_id"]):
+        raise Forbidden("Only the site engineer's own manager, or someone above, can return this entry")
+    if e["day_status"] != ds.OPEN:
+        raise RuleError("This day is approved and locked. A change now needs a revision.")
+    if e["confirmed_at"]:
+        raise RuleError("Take back the confirmation before returning this entry")
+    note = inputs.text(data.get("remarks"), "What should be corrected", 500, required=True)
+    core.log(ctx.conn, "lb_entry", e["id"], ctx.id, "Returned", note)
+    core.log(ctx.conn, "lb_day", e["day_id"], ctx.id, "Entry of %s returned" % att._name(ctx, e["engineer_id"]), note)
+    core.emit(ctx, "labour.entry.returned", "lb_entry", e["id"], ctx.id, ctx.company_id, site_id=e["site_id"], day=e["day"], remarks=note)
+    core.notify(ctx.conn, [e["engineer_id"]], "Your labour count for %s was returned: %s" % (e["day"], note[:120]),
+                "#/labour/entry/%s/%s" % (e["site_id"], e["day"]), skip=ctx.id)
+    return day_view(ctx, e["site_id"], e["day"])
+
+
 # ------------------------------------------------------------------ confirming and locking
 def confirm(ctx: Ctx, site_id, day, data: dict | None = None) -> dict:
     """Confirms the entries of this person's own engineers. The day locks when every entry is confirmed.
@@ -92,10 +122,15 @@ def confirm(ctx: Ctx, site_id, day, data: dict | None = None) -> dict:
     if my_gaps:
         raise RuleError("Not filled yet: %s. Every vendor needs a count or a \"No labour today\" mark before the day is confirmed."
                         % "; ".join("%s (%s)" % (g["vendor"], g["engineer_name"]) for g in my_gaps[:8]))
+    if any(returned_note(ctx, e["id"]) for e in mine):
+        raise RuleError("An entry you returned has not been corrected yet. Edit it yourself or wait for the site engineer.")
+    note = inputs.text((data or {}).get("remarks") if isinstance(data, dict) else None, "Comment", 500)
     now = core.now()
     for e in mine:
         ctx.conn.execute("UPDATE lb_attendance_entries SET confirmed_by=?, confirmed_at=? WHERE id=?", (ctx.id, now, e["id"]))
-    core.emit(ctx, "labour.entries.confirmed", "lb_day", row["id"], ctx.id, ctx.company_id, site_id=site["id"], day=d.isoformat(), entries=[e["id"] for e in mine], take_over=take_over)
+    if note:
+        core.log(ctx.conn, "lb_day", row["id"], ctx.id, "Comment on confirmation", note)
+    core.emit(ctx, "labour.entries.confirmed", "lb_day", row["id"], ctx.id, ctx.company_id, site_id=site["id"], day=d.isoformat(), entries=[e["id"] for e in mine], take_over=take_over, remarks=note)
     stepped_over = {above(ctx, e["engineer_id"])[0] for e in mine if not _is_confirmer(ctx, e["engineer_id"])}
     core.notify(ctx.conn, stepped_over, "%s confirmed the labour entries of your site engineers for %s on %s" % (ctx.me.name, site["code"], d.isoformat()),
                 "#/labour/dlr/%s/%s" % (site["id"], d.isoformat()), skip=ctx.id)
@@ -337,8 +372,15 @@ def day_view(ctx: Ctx, site_id, day) -> dict:
                   "take_over_blocked": bool([g for g in out["missing"] if _can_confirm(ctx, g["engineer_id"])]) if open_day else False,
                   "unconfirm": len([e for e in entries if e["confirmed_at"] and e["confirmed_by"] == ctx.id]) if open_day else 0,
                   "revise": can_revise and on_behalf, "fill": on_behalf and open_day, "documents": a.any and a.can(scope.DLR_VIEW, site["id"])}
+    out["comments"] = [{"at": t["at"], "actor": att._name(ctx, t["actor_id"]), "action": t["action"], "remarks": t["remarks"]}
+                       for t in (db.rows(ctx.conn, "SELECT at, actor_id, action, remarks FROM timeline WHERE entity_type='lb_day' AND entity_id=? AND remarks IS NOT NULL ORDER BY id", (row["id"],)) if row else [])
+                       if t["action"] != "Daily labour report approved"]
     for g in out["rows"] + out["provisional_rows"]:
         for o in g["entries"]:
+            waiting_one = open_day and not o["confirmed"]
+            o["returned_note"] = returned_note(ctx, o["id"]) if waiting_one else None
+            o["can_return"] = waiting_one and _can_confirm(ctx, o["engineer_id"])
+            o["can_edit"] = waiting_one and on_behalf and not g["provisional"]
             o["can_revise"] = out["can"]["revise"] and not next(e for e in entries if e["id"] == o["id"])["locked_by_bill_id"]
     return out
 

@@ -265,17 +265,18 @@ def _link(list_id: str) -> str:
     return "#/labour/payments/" + list_id
 
 
-def pm_approve(ctx: Ctx, list_id) -> dict:
+def pm_approve(ctx: Ctx, list_id, remarks=None) -> dict:
     pl = _list(ctx, list_id)
     acc.need(acc.load(ctx), scope.PAY_PM_APPROVE, pl["site_id"], "approve the weekly payment list")
     _open_site(ctx, pl["site_id"])
     if pl["status"] != pr.DRAFT:
         raise RuleError("This list is not a draft")
     _check_rows(ctx, pl)
+    note = inputs.text(remarks, "Comment", 500)
     now = core.now()
     ctx.conn.execute("UPDATE lb_payment_lists SET status='pm_approved', pm_approved_by=?, pm_approved_at=?, last_remarks=NULL, updated_at=? WHERE id=?", (ctx.id, now, now, pl["id"]))
-    core.log(ctx.conn, "lb_payment_list", pl["id"], ctx.id, "Approved by the project manager")
-    core.emit(ctx, "labour.payment_list.pm_approved", "lb_payment_list", pl["id"], ctx.id, ctx.company_id, number=pl["number"])
+    core.log(ctx.conn, "lb_payment_list", pl["id"], ctx.id, "Approved by the project manager", note)
+    core.emit(ctx, "labour.payment_list.pm_approved", "lb_payment_list", pl["id"], ctx.id, ctx.company_id, number=pl["number"], remarks=note)
     core.notify(ctx.conn, _partners(ctx), "Weekly payment list %s is waiting for your final approval" % pl["number"], _link(pl["id"]), skip=ctx.id)
     return get_list(ctx, pl["id"])
 
@@ -295,7 +296,7 @@ def send_back(ctx: Ctx, list_id, remarks) -> dict:
     return get_list(ctx, pl["id"])
 
 
-def final_approve(ctx: Ctx, list_id) -> dict:
+def final_approve(ctx: Ctx, list_id, remarks=None) -> dict:
     """Final approval. Every row with an amount becomes an advance on its work order, and the approved days up to the period end are locked."""
     pl = _list(ctx, list_id)
     acc.need(acc.load(ctx), scope.PAY_FINAL, pl["site_id"], "give the final approval")
@@ -303,6 +304,7 @@ def final_approve(ctx: Ctx, list_id) -> dict:
     if pl["status"] != pr.PM_APPROVED:
         raise RuleError("This list is waiting for the project manager's approval first" if pl["status"] == pr.DRAFT else "This list is already approved")
     rows = _check_rows(ctx, pl)
+    note = inputs.text(remarks, "Comment", 500)
     now = core.now()
     for r in rows:
         amount = pr.payable(r["actual_amount"], r["hold"])
@@ -316,8 +318,8 @@ def final_approve(ctx: Ctx, list_id) -> dict:
         ctx.conn.execute("UPDATE lb_payment_rows SET advance_id=? WHERE id=?", (aid, r["id"]))
     ctx.conn.execute("UPDATE lb_payment_lists SET status='approved', approved_by=?, approved_at=?, updated_at=? WHERE id=?", (ctx.id, now, now, pl["id"]))
     ctx.conn.execute("UPDATE lb_attendance_days SET locked_by_list_id=? WHERE site_id=? AND day<=? AND status='approved' AND locked_by_list_id IS NULL", (pl["id"], pl["site_id"], pl["period_to"]))
-    core.log(ctx.conn, "lb_payment_list", pl["id"], ctx.id, "Final approval")
-    core.emit(ctx, "labour.payment_list.approved", "lb_payment_list", pl["id"], ctx.id, ctx.company_id, number=pl["number"],
+    core.log(ctx.conn, "lb_payment_list", pl["id"], ctx.id, "Final approval", note)
+    core.emit(ctx, "labour.payment_list.approved", "lb_payment_list", pl["id"], ctx.id, ctx.company_id, number=pl["number"], remarks=note,
               amount=float(sum(pr.payable(r["actual_amount"], r["hold"]) for r in rows)))
     accounts = [r["member_id"] for r in db.rows(ctx.conn, "SELECT member_id FROM lb_global_roles WHERE company_id=? AND role=?", (ctx.company_id, scope.ACCOUNTS))]
     core.notify(ctx.conn, accounts + _team(ctx, pl["site_id"], ("pm", "qs")), "Weekly payment list %s is approved and ready to pay" % pl["number"], _link(pl["id"]), skip=ctx.id)

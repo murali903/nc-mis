@@ -104,7 +104,7 @@ async function dayView({ site, day }) {
   const draw = (d) => {
     const cats = d.categories;
     const date = h('input', { type: 'date', value: d.day, max: d.today, onchange: (e) => { if (e.target.value) location.hash = dayHref(site, e.target.value); } });
-    const confirm = d.can.confirm ? h('button', { class: 'btn primary', disabled: !!d.can.confirm_blocked, onclick: (e) => act(e.currentTarget, base + '/confirm', {}, 'Confirmed') },
+    const confirm = d.can.confirm ? h('button', { class: 'btn primary', disabled: !!d.can.confirm_blocked, onclick: async (e) => { const btn = e.currentTarget; const c = await askRemarks({ title: 'Confirm the daily labour report', label: 'Comment', required: false, confirm: 'Confirm' }); if (c !== null) act(btn, base + '/confirm', { remarks: c }, 'Confirmed'); } },
       icon('check', 15), 'Confirm ' + (d.can.confirm === 1 ? 'the entry' : d.can.confirm + ' entries')) : null;
     const stepIn = d.can.take_over ? h('button', { class: 'btn', disabled: !!d.can.take_over_blocked, title: d.can.take_over_blocked ? 'Some vendors are not filled yet' : '', onclick: async (e) => {
       const btn = e.currentTarget;
@@ -128,6 +128,9 @@ async function dayView({ site, day }) {
             e.activity_note ? ' · ' + e.activity_note : '', e.nmr_purpose ? ' · Daily wage for: ' + e.nmr_purpose : ''),
           h('div', { style: 'display:flex;gap:8px;align-items:center' },
             e.confirmed ? h('span', { class: 'badge success' }, 'Confirmed by ' + e.confirmed_by_name) : h('span', { class: 'badge warn' }, 'Waiting for ' + (e.confirmer_name || 'confirmation')),
+            e.returned_note ? h('span', { class: 'badge danger' }, 'Returned: ' + e.returned_note) : null,
+            e.can_edit ? h('a', { class: 'btn sm', href: '#/labour/entry/' + site + '/' + day + '?engineer=' + encodeURIComponent(e.engineer_id) }, 'Edit') : null,
+            e.can_return ? h('button', { class: 'btn sm', onclick: async () => { const why = await askRemarks({ title: 'Return to ' + e.engineer_name + '?', label: 'What should be corrected', confirm: 'Return' }); if (why) act(null, '/labour/entries/' + e.id + '/return', { remarks: why }, 'Returned'); } }, 'Return') : null,
             e.can_revise ? h('button', { class: 'btn sm', onclick: () => revisionDialog({ entry: e, title: g.vendor, categories: d.all_categories, nmr: g.nmr_categories, ot: g.ot_categories, done: () => refresh() }) }, 'Revise') : null)))))]),
       withTotal ? h('tr', null, h('td', null, h('strong', null, 'Project total')), cats.map((c) => h('td', { class: 'num' }, h('strong', null, cell(d.totals.cells[c.id])))),
         h('td', { class: 'num' }, h('strong', null, n(d.totals.man_days) || '0')), h('td'), h('td', { class: 'num' }, h('strong', null, String(d.totals.headcount))), h('td')) : null)));
@@ -139,7 +142,7 @@ async function dayView({ site, day }) {
         h('td', null, side(r.before)), h('td', null, side(r.after)), h('td', null, r.reason), h('td', null, r.entered_by_name || '', h('div', { class: 'muted small' }, fdatetime(r.entered_at))),
         h('td', null, r.status === 'pending'
           ? (r.can_decide ? h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
-            h('button', { class: 'btn sm primary', onclick: (e) => act(e.currentTarget, '/labour/revisions/' + r.id + '/approve', {}, 'Revision approved') }, 'Approve'),
+            h('button', { class: 'btn sm primary', onclick: async (e) => { const btn = e.currentTarget; const c = await askRemarks({ title: 'Approve this revision', label: 'Comment', required: false, confirm: 'Approve' }); if (c !== null) act(btn, '/labour/revisions/' + r.id + '/approve', { remarks: c }, 'Revision approved'); } }, 'Approve'),
             h('button', { class: 'btn sm', onclick: async () => { const why = await askRemarks({ title: 'Return this revision?', label: 'Why', confirm: 'Return' }); if (why) act(null, '/labour/revisions/' + r.id + '/return', { remarks: why }, 'Revision returned'); } }, 'Return'))
             : h('span', { class: 'badge warn' }, 'Waiting for ' + (r.decider_name || 'approval')))
           : [h('span', { class: 'badge ' + (r.status === 'approved' ? 'success' : 'neutral') }, r.status === 'approved' ? 'Approved' : 'Returned'),
@@ -156,7 +159,8 @@ async function dayView({ site, day }) {
       any ? section('Labour on site', table(d.rows, !d.provisional_rows.length), h('p', { class: 'muted small', style: 'margin-top:8px' }, 'DW = workers on daily wages. A half day counts as half a man-day.'))
         : (d.shown_status === 'no_work' ? null : empty('Nothing entered for this date', d.can.fill ? 'Site engineers enter the count; the status board shows who is pending.' : 'The site engineers have not entered a count.')),
       d.provisional_rows.length ? section('Provisional (no work order yet)', table(d.provisional_rows, true)) : null,
-      revisions);
+      revisions,
+      d.comments.length ? section('Comments', d.comments.map((c) => h('p', { class: 'small' }, h('b', null, (c.actor || '') + ', ' + fdatetime(c.at) + ' · ' + c.action + ': '), c.remarks))) : null);
   };
   const refresh = async () => { const [d, c] = await Promise.all([GET(base + '/dlr'), GET('/labour/labour-categories').catch(() => ({ categories: [] }))]); d.all_categories = (c.categories || []).filter((x) => x.active !== false && x.active !== 0); draw(d); };
   await refresh();

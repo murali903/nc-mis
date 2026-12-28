@@ -261,6 +261,9 @@ def _upsert(ctx: Ctx, d: dict, cur: dict | None, *, wo_id, vendor_id, work_head_
         old = {"lines": lines_of(ctx, eid), "no_labour": bool(cur["no_labour"]), "activity_note": cur["activity_note"], "nmr_purpose": cur["nmr_purpose"]}
         ctx.conn.execute("UPDATE lb_attendance_entries SET entered_by=?, on_behalf_of=?, activity_note=?, nmr_purpose=?, no_labour=?, updated_at=? WHERE id=?",
                          (ctx.id, behalf, note, purpose, 1 if no_labour else 0, now, eid))
+        last = db.row(ctx.conn, "SELECT action FROM timeline WHERE entity_type='lb_entry' AND entity_id=? ORDER BY id DESC LIMIT 1", (eid,))
+        if last and last["action"] == "Returned":
+            core.log(ctx.conn, "lb_entry", eid, ctx.id, "Corrected")
     else:
         eid, old = db.new_id(), None
         ctx.conn.execute("""INSERT INTO lb_attendance_entries(id, company_id, day_id, wo_id, vendor_id, work_head_id, engineer_id, entered_by, on_behalf_of, activity_note,

@@ -96,8 +96,9 @@ async function one({ id }) {
         ['Project manager in charge', w.in_charge_name], ['Expected deployment strength', w.expected_strength != null ? w.expected_strength + ' workers' : null],
         money(w) && w.weekly_advance_per_person != null ? ['Weekly advance per person', inr(w.weekly_advance_per_person)] : null,
         money(w) && w.sd_pct != null ? ['Security deposit', num(w.sd_pct) + '%'] : null,
-        money(w) ? ['Work order value', h('strong', null, inr(w.value))] : null, ['Terms and scope', w.terms],
-        ['Raised by', w.created_by_name], ['Submitted by', w.submitted_by_name], ['Approved by', w.status === 'active' || w.status === 'closed' ? w.decided_by_name : null]])),
+        money(w) ? ['Work order value', h('strong', null, inr(w.value))] : null, ['Notes', w.terms],
+        w.gst ? ['Company GSTIN', w.gst.company_gstin || 'Not set'] : null, w.gst ? ['Vendor GSTIN', w.gst.vendor_gstin || 'Not set'] : null,
+        ['Raised by', w.created_by_name], ['Submitted by', w.submitted_by_name], [w.approver && w.approver.pending ? 'To be approved by' : 'Approved by', w.approver ? w.approver.name + ', ' + w.approver.designation : null]])),
       section('Items', w.items.length ? listTable({ columns: itemCols, rows: w.items, searchKeys: [] }) : empty('No items yet', 'Add piece rate or manpower items before submitting.')),
       section('Site engineers', h('p', { class: 'muted' }, 'They enter the daily labour count for this work order, each for their own area.'),
         w.engineers.length ? h('div', { class: 'chips' }, w.engineers.map((e) => h('span', { class: 'chip' }, e.name))) : h('p', { class: 'muted' }, 'Nobody assigned yet.')),
@@ -219,7 +220,7 @@ async function form({ id }) {
         field('Expected deployment strength', strength, { required: true, hint: 'Workers the vendor commits to keep on site.' }),
         field('Weekly advance per person (Rs.)', advance, { required: true, hint: 'Used to size the weekly payment.' }),
         field('Security deposit (%)', sd, { required: true, hint: 'Held back from every bill.' })),
-        field('Terms and scope notes', terms, { hint: 'Printed on the work order.' })),
+        field('Notes', terms, { hint: 'Terms, scope and other notes. Printed on the work order.' })),
       h('div', { class: 'page-actions', style: 'justify-content:space-between;align-items:center;margin:16px 0' },
         h('div', null, 'Work order value: ', total), h('div', null, h('a', { class: 'btn', href: cur ? href(cur) : '#/labour/work-orders' }, 'Cancel'), ' ', save)));
   };

@@ -14,7 +14,7 @@ from fastapi.responses import Response
 
 from .. import db
 from ..core import NotFound
-from . import access, attendance, bills, dlr, home, inbox, masters, payments, wo_revisions, pdf, register as reg, reminders, sheets, tally, team, vendors, work_orders
+from . import access, attendance, bills, dlr, home, inbox, masters, payments, wo_revisions, pdf, register as reg, reminders, sheets, tally, team, vendors, whatsapp, work_orders
 
 PREFIX = "/api/labour"
 
@@ -250,6 +250,10 @@ def register(app: FastAPI, app_read, app_write) -> None:
     def labour_dlr_unconfirm(site_id: str, day: str, request: Request):
         return write(request, lambda ctx: dlr.unconfirm(ctx, site_id, day))
 
+    @app.post(PREFIX + "/entries/{entry_id}/return")
+    def labour_entry_return(entry_id: str, request: Request, data: dict = Body(default={})):
+        return write(request, lambda ctx: dlr.return_entry(ctx, entry_id, data))
+
     @app.post(PREFIX + "/revisions")
     def labour_revision_request(request: Request, data: dict = Body(...)):
         return write(request, lambda ctx: dlr.request_revision(ctx, data))
@@ -312,8 +316,8 @@ def register(app: FastAPI, app_read, app_write) -> None:
 
     pay_actions = {
         "regenerate": lambda ctx, i, d: payments.regenerate(ctx, i),
-        "pm-approve": lambda ctx, i, d: payments.pm_approve(ctx, i),
-        "approve": lambda ctx, i, d: payments.final_approve(ctx, i),
+        "pm-approve": lambda ctx, i, d: payments.pm_approve(ctx, i, d.get("remarks")),
+        "approve": lambda ctx, i, d: payments.final_approve(ctx, i, d.get("remarks")),
         "return": lambda ctx, i, d: payments.send_back(ctx, i, d.get("remarks")),
     }
 
@@ -495,7 +499,9 @@ def register(app: FastAPI, app_read, app_write) -> None:
         conn = db.connect()
         try:
             with db.tx(conn):
-                return reminders.run(conn, job)
+                out = reminders.run(conn, job)
+            out["whatsapp_sent"] = sum(whatsapp.send(phone, text) for phone, text in out.pop("messages", []))
+            return out
         finally:
             conn.close()
 

@@ -23,7 +23,7 @@ WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", 
 SETTINGS = {
     "week_start": ("Payment week starts on", "friday", "weekday"),
     "working_days_per_week": ("Working days per week", "6", "days"),
-    "dlr_entry_due": ("DLR morning entry due by", "10:00", "time"),
+    "dlr_entry_due": ("DLR entry due by (a WhatsApp reminder goes after this)", "10:00", "time"),
     "dlr_approval_due": ("DLR approval due by (next day)", "10:00", "time"),
     "backdate_days": ("Days back an unapproved day can still be entered", "2", "backdate"),
     "default_sd_pct": ("Default security deposit (%)", "5", "percent"),

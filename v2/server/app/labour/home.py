@@ -152,6 +152,31 @@ def _engineer(ctx: Ctx, a: scope.Access, today: dt.date) -> list[dict]:
     return out
 
 
+def _vendor_approvals(ctx: Ctx, site_ids: set) -> list[dict]:
+    """Everything waiting for the Managing Partner's approval, grouped by vendor."""
+    marks = ",".join("?" * len(site_ids)) or "''"
+    args = tuple(site_ids)
+    queries = (
+        ("Weekly payment", "#/labour/payments/", """SELECT p.id ref, p.number, p.site_id, r.vendor_id, r.actual_amount amount FROM lb_payment_rows r JOIN lb_payment_lists p ON p.id=r.list_id
+                                                    WHERE p.status='pm_approved' AND r.hold=0 AND r.actual_amount>0 AND p.site_id IN (%s)"""),
+        ("RA bill", "#/labour/bills/", "SELECT id ref, number, site_id, vendor_id, NULL amount FROM lb_bills WHERE status='certified' AND site_id IN (%s)"),
+        ("Ad hoc advance", None, "SELECT id ref, reference number, site_id, vendor_id, amount FROM lb_advances WHERE status='requested' AND site_id IN (%s)"),
+        ("Security deposit release", None, "SELECT r.id ref, r.reference number, w.site_id, w.vendor_id, r.amount FROM lb_sd_releases r JOIN lb_work_orders w ON w.id=r.wo_id WHERE r.status='requested' AND w.site_id IN (%s)"),
+        ("Work order", "#/labour/work-orders/", "SELECT id ref, number, site_id, vendor_id, NULL amount FROM lb_work_orders WHERE status='pending_approval' AND waiting_on='%s' AND site_id IN (%%s)" % ctx.id.replace("'", "")),
+    )
+    codes = {s["id"]: s["code"] for s in db.rows(ctx.conn, "SELECT id, code FROM sites WHERE company_id=?", (ctx.company_id,))}
+    names = {v["id"]: v["name"] for v in db.rows(ctx.conn, "SELECT id, name FROM lb_vendors WHERE company_id=?", (ctx.company_id,))}
+    out: dict = {}
+    for kind, href, sql in queries:
+        for r in db.rows(ctx.conn, sql % marks, args):
+            g = out.setdefault(r["vendor_id"], {"vendor": names.get(r["vendor_id"], ""), "total": 0.0, "items": []})
+            amount = float(r["amount"]) if r["amount"] is not None else None
+            g["total"] += amount or 0.0
+            g["items"].append({"kind": kind, "number": r["number"], "project_code": codes.get(r["site_id"], ""), "amount": amount,
+                               "href": href + r["ref"] if href else ("#/labour/payments" if kind == "Ad hoc advance" else "#/labour/bills")})
+    return sorted(out.values(), key=lambda g: g["vendor"].lower())
+
+
 def summary(ctx: Ctx) -> dict:
     a = acc.load(ctx)
     today = core.today()
@@ -165,7 +190,8 @@ def summary(ctx: Ctx) -> dict:
         weeks = _week_payments(ctx, sites, today)
         out["partner"] = {"week_payments": weeks, "week_total": sum(w["list_total"] for w in weeks), "advances": adv,
                           "advance_outstanding": sum(x["advance_outstanding"] for x in adv), "missing_dlr": _missing(ctx, sites, today),
-                          "payables_total": float(sum((p["open"] for p in tally.payables(ctx)), ZERO))}
+                          "payables_total": float(sum((p["open"] for p in tally.payables(ctx)), ZERO)),
+                          "vendor_approvals": _vendor_approvals(ctx, {s["id"] for s in sites}) if scope.MANAGING_PARTNER in a.global_roles else []}
     mine = {sid for sid, role in a.project_roles.items() if role in (scope.PM, scope.QS)}
     if mine:
         sites = _active_sites(ctx, a, mine)

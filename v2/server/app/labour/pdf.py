@@ -53,8 +53,11 @@ def work_order_pdf(ctx: Ctx, wo_id: str) -> tuple[bytes, str]:
               pdfdocs._box("Commercial terms", [("Expected deployment strength", "%s workers" % d["expected_strength"] if d["expected_strength"] is not None else ""),
                                                 ("Weekly advance per person", "Rs. %s" % inr(d["weekly_advance_per_person"]) if d["weekly_advance_per_person"] is not None else ""),
                                                 ("Security deposit held from every bill", "%s%%" % num(d["sd_pct"]) if d["sd_pct"] is not None else "")], W)]
+    if d["gst"]:
+        story += [Spacer(1, 3 * mm), pdfdocs._box("GST", [("Company GSTIN", d["gst"]["company_gstin"] or "Not set"), ("Vendor GSTIN", d["gst"]["vendor_gstin"] or "Not set"),
+                                                          ("Vendor GST rate", "%g%% (charged on the bill)" % d["gst"]["rate"])], W)]
     if d["terms"]:
-        story += [Spacer(1, 3 * mm), P("TERMS AND SCOPE", "label"), P(d["terms"], "body")]
+        story += [Spacer(1, 3 * mm), P("NOTES", "label"), P(d["terms"], "body")]
     approved = db.rows(ctx.conn, "SELECT revision_no, approved_at, approved_by, reason FROM lb_wo_revisions WHERE wo_id=? AND status IN ('approved', 'superseded') ORDER BY revision_no", (d["id"],))
     if approved:
         name = lambda m: ctx.members[m].name if m in ctx.members else ""
@@ -63,10 +66,19 @@ def work_order_pdf(ctx: Ctx, wo_id: str) -> tuple[bytes, str]:
                                  [["R%d" % r["revision_no"], fdate(r["approved_at"]), r["reason"] or ("Original work order" if r["revision_no"] == 0 else ""), name(r["approved_by"])] for r in approved],
                                  [20 * mm, 28 * mm, W - 20 * mm - 28 * mm - 50 * mm, 50 * mm])]
     story += [Spacer(1, 14 * mm),
-              pdfdocs._pair(pdfdocs._box("For %s" % co["name"], [("Approved by", ("%s, %s" % (d["decided_by_name"] or "", pdfdocs.fdatetime(d["decided_at"]))) if d["status"] in (ws.ACTIVE, ws.CLOSED) else "Not approved yet"),
+              pdfdocs._pair(pdfdocs._box("For %s" % co["name"], _approval_rows(d) + [
                                                                 ("Signature", " \n ")], W / 2 - 2 * mm),
                             pdfdocs._box("Accepted by the vendor", [("Name", " "), ("Signature and date", " \n ")], W / 2 - 2 * mm))]
     return pdfdocs._build("Work order " + number, story, pdfdocs._stamp()), "Work-order-" + number.replace("/", "-")
+
+
+def _approval_rows(d: dict) -> list:
+    """Name and designation of who approved the order, or of who is to approve it."""
+    ap = d["approver"]
+    who = "%s, %s" % (ap["name"], ap["designation"]) if ap else ""
+    if d["status"] in (ws.ACTIVE, ws.CLOSED):
+        return [("Approved by", "%s\n%s" % (who, pdfdocs.fdatetime(d["decided_at"])))]
+    return [("Approved by", "Not approved yet")] + ([("To be approved by", who)] if who else [])
 
 
 def _n(x) -> str:
