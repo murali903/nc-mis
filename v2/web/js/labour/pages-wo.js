@@ -41,8 +41,9 @@ async function one({ id }) {
     const buttons = [
       act('edit') ? h('a', { class: 'btn', href: href(w) + '/edit' }, icon('edit', 15), 'Edit') : null,
       act('submit') ? h('button', { class: 'btn primary', onclick: async () => {
-        if (await confirmBox({ title: 'Submit this work order?', text: 'If its value is within your own limit it becomes active at once. Otherwise it goes to the nearest person above you whose limit covers it.', confirm: 'Submit' })) post('submit', {}, 'Submitted');
-      } }, 'Submit') : null,
+        const ok = w.submit_is_approval;
+        if (await confirmBox({ title: ok ? 'Approve this work order?' : 'Submit this work order?', text: 'If its value is within your own limit it becomes active at once. Otherwise it goes to the nearest person above you whose limit covers it.', confirm: ok ? 'Approve' : 'Submit' })) post('submit', {}, ok ? 'Approved' : 'Submitted');
+      } }, w.submit_is_approval ? 'Approve' : 'Submit') : null,
       act('approve') ? h('button', { class: 'btn primary', onclick: async () => {
         const r = await askRemarks({ title: 'Approve ' + w.number, label: 'Remarks', required: false, confirm: 'Approve', hint: 'The work order becomes active and the vendor can start.' });
         if (r !== null) post('approve', { remarks: r }, 'Approved');

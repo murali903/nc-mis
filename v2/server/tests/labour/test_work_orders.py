@@ -71,6 +71,15 @@ class WorkOrders(LabourCase):
                          [("Column shuttering", "sq m", 155280.13), ("Carpenter", "man-day", 95000.0), ("Carpenter", "hour", 6000.0)])
         self.assertEqual(d["actions"], ["edit", "delete"])
 
+    def test_a_pm_approves_a_draft_raised_by_someone_else(self):
+        d = wo.create_draft(self.as_("qs"), self.body())
+        seen = wo.get_work_order(self.as_("pm"), d["id"])
+        self.assertTrue(seen["submit_is_approval"])
+        self.assertIn("submit", seen["actions"])
+        self.assertFalse(d["submit_is_approval"])
+        own = wo.create_draft(self.as_("pm"), self.body())
+        self.assertFalse(own["submit_is_approval"])
+
     def test_a_draft_may_be_incomplete_but_cannot_be_submitted(self):
         d = wo.create_draft(self.as_("qs"), {"site_id": "cif", "work_head_id": self.wh, "vendor_id": self.vendor})
         self.assertEqual((d["status"], d["sd_pct"], d["items"]), ("draft", 5.0, []))

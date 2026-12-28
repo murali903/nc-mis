@@ -253,7 +253,7 @@ function dispatchDialog(i, done) {
   const inputs = open.map((x) => h('input', { type: 'number', min: 0, max: x.open_to_order, step: 'any', class: 'num', 'aria-label': 'Quantity of ' + x.description }));
   const rem = h('textarea', { rows: 3, placeholder: 'What is being sent, vehicle or challan number' });
   const src = h('input', { placeholder: 'e.g. Own stock at Kokapet, or the vendor name' });
-  const due = h('input', { type: 'date', min: new Date().toISOString().slice(0, 10) });
+  const due = h('input', { type: 'date' });   // past dates too: earlier purchases are entered after the fact
   const bill = billFields('');
   const m = modal({ wide: true, title: 'Send material to site without a purchase order', body: [
     h('p', { class: 'muted' }, 'Use this for stock sent from another site or the central store. The storekeeper then receives it against a GRN.'),
