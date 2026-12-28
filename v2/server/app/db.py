@@ -153,6 +153,14 @@ CREATE TABLE IF NOT EXISTS documents (
   category TEXT NOT NULL DEFAULT 'other', filename TEXT NOT NULL, stored_name TEXT NOT NULL,
   mime TEXT, size INTEGER, uploaded_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS indent_bills (
+  id TEXT PRIMARY KEY, company_id TEXT NOT NULL,
+  indent_id TEXT NOT NULL REFERENCES indents(id) ON DELETE CASCADE,
+  vendor_name TEXT NOT NULL, bill_no TEXT, bill_date TEXT NOT NULL, amount REAL NOT NULL,
+  document_id TEXT, recorded_by TEXT NOT NULL REFERENCES members(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS ix_indent_bills ON indent_bills(indent_id);
 CREATE TABLE IF NOT EXISTS timeline (
   id INTEGER PRIMARY KEY AUTOINCREMENT, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL,
   at TEXT NOT NULL DEFAULT (datetime('now')), actor_id TEXT, action TEXT NOT NULL, remarks TEXT

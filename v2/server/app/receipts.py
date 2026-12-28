@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from . import db, indents
+from . import bills, db, indents
 import json
 
 from .core import (rows_in, ids_in, text, inr, Ctx, Forbidden, add_involved, clean, emit, get_or_404, json_list, log, money2, need, next_lp_number, next_number,
@@ -176,6 +176,9 @@ def record_local(ctx: Ctx, data: dict) -> dict:
     if not ctx.me.can(model.PO_CLOSE) and site_id not in ctx.me.site_ids:
         raise Forbidden("You are not assigned to this site")
     vendor, bill_no = req(data.get("vendor_name"), "Shop or vendor name"), req(data.get("bill_no"), "Bill number")
+    where = bills.same_bill(conn, ctx.company_id, vendor, bill_no)
+    if where and where.startswith("indent"):
+        raise RuleError("Bill %s from %s is already recorded on %s" % (bill_no, vendor, where))
     bill_date = parse_date(data.get("bill_date"), "Bill date")
     if bill_date > today():
         raise RuleError("The bill date cannot be in the future")

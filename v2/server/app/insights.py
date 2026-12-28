@@ -22,6 +22,7 @@ def budgets(ctx: Ctx) -> list[dict]:
         pending = ctx.conn.execute("SELECT COALESCE(SUM(total),0) FROM pos WHERE site_id=? AND status IN ('pending_approval','approved')", (s["id"],)).fetchone()[0]
         received = ctx.conn.execute("SELECT COALESCE(SUM(pi.received*pi.rate*(1+pi.gst_pct/100.0)),0) FROM po_items pi JOIN pos p ON p.id=pi.po_id WHERE p.site_id=? AND p.status<>'cancelled'", (s["id"],)).fetchone()[0]
         local = ctx.conn.execute("SELECT COALESCE(SUM(total),0) FROM local_purchases WHERE site_id=? AND status<>'rejected'", (s["id"],)).fetchone()[0]
+        local += ctx.conn.execute("SELECT COALESCE(SUM(b.amount),0) FROM indent_bills b JOIN indents i ON i.id=b.indent_id WHERE i.site_id=?", (s["id"],)).fetchone()[0]
         spent = committed + local
         out.append({"id": s["id"], "code": s["code"], "name": s["name"], "budget": s["budget"], "committed": round(committed, 2), "pending": round(pending, 2), "received": round(received, 2),
                     "local": round(local, 2), "used_pct": round(spent / s["budget"] * 100, 1) if s["budget"] else None})

@@ -176,13 +176,36 @@ def indent_stage(ctx: Ctx, i: dict, sent: bool) -> str | None:
     return None
 
 
+def bill_hidden(ctx: Ctx, document_id: str) -> bool:
+    """A bill shows the price, so its file is only for those who see rates and the person who added it."""
+    if rates_visible(ctx):
+        return False
+    b = db.row(ctx.conn, "SELECT recorded_by FROM indent_bills WHERE document_id=?", (document_id,))
+    return bool(b and b["recorded_by"] != ctx.id)
+
+
+def _indent_money(ctx: Ctx) -> dict:
+    """indent id -> [value of issued purchase orders, bills without a PO], read once per request."""
+    def load():
+        out: dict = {}
+        for r in db.rows(ctx.conn, "SELECT indent_id, SUM(total) AS t FROM pos WHERE company_id=? AND indent_id IS NOT NULL "
+                                   "AND status IN ('issued','partially_fulfilled','fulfilled','closed') GROUP BY indent_id", (ctx.company_id,)):
+            out.setdefault(r["indent_id"], [0, 0])[0] = round(r["t"] or 0, 2)
+        for r in db.rows(ctx.conn, "SELECT indent_id, SUM(amount) AS t FROM indent_bills WHERE company_id=? GROUP BY indent_id", (ctx.company_id,)):
+            out.setdefault(r["indent_id"], [0, 0])[1] = round(r["t"] or 0, 2)
+        return out
+    return _memo(ctx, "indent_money", load)
+
+
 def indent_row(ctx: Ctx, i: dict) -> dict:
     its = _items(ctx, i["id"])
     # progress is the average of each line's share done, so 10 bags of cement do not outweigh 2 tonnes of steel
     shares = [min((num(x["received"]) + num(x["closed_short"])) / num(x["quantity"]), Decimal(1)) for x in its if num(x["quantity"]) > 0]
     s = _site(ctx, i["site_id"])
     sent = any(num(x["dispatched"]) > 0 for x in its)
-    return {"id": i["id"], "number": i["number"], "status": i["status"], "stage": indent_stage(ctx, i, sent), "priority": i["priority"], "site_id": i["site_id"],
+    po_value, bill_value = _indent_money(ctx).get(i["id"], (0, 0))
+    amount = round(po_value + bill_value, 2) if rates_visible(ctx) else None
+    return {"amount": amount or None, "id": i["id"], "number": i["number"], "status": i["status"], "stage": indent_stage(ctx, i, sent), "priority": i["priority"], "site_id": i["site_id"],
             "dispatch_source": i.get("dispatch_source"), "dispatch_expected": i.get("dispatch_expected"),
             "site": s["name"], "site_code": s["code"], "required_date": i["required_date"], "purpose": i["purpose"],
             "created_by": i["created_by"], "creator": name(ctx, i["created_by"]), "waiting_on": i["waiting_on"],
@@ -234,6 +257,9 @@ def indent_actions(ctx: Ctx, i: dict) -> list[str]:
     if st in ind_svc.LIVE_INDENT and me.can(model.RECEIPT_RECORD) and i["site_id"] in me.site_ids:
         if any(num(x["dispatched"]) > num(x["dispatch_received"]) for x in ind_svc.items(ctx.conn, i["id"])):
             a.append("receive")
+    from . import bills
+    if bills.can_add(ctx, i, any(num(x["dispatched"]) > 0 for x in ind_svc.items(ctx.conn, i["id"]))):
+        a.append("add_bill")
     return a
 
 
@@ -243,6 +269,8 @@ def indent_detail(ctx: Ctx, indent_id: str) -> dict:
         raise NotFound("Indent not found")
     out = indent_row(ctx, i)
     out["last_remarks"] = i["last_remarks"]
+    money = _indent_money(ctx).get(indent_id, (0, 0)) if rates_visible(ctx) else (None, None)
+    out["po_value"], out["bill_value"] = money
     out["assigned_to"] = i["assigned_to"]
     its = []
     for x in ind_svc.items(ctx.conn, indent_id):
@@ -254,7 +282,12 @@ def indent_detail(ctx: Ctx, indent_id: str) -> dict:
     out["pos"] = [po_row(ctx, p) for p in db.rows(ctx.conn, "SELECT * FROM pos WHERE indent_id=? ORDER BY created_at", (indent_id,)) if can_see_po(ctx, p)]
     out["grns"] = [grn_row(ctx, g) for g in db.rows(ctx.conn, "SELECT * FROM grns WHERE indent_id=? ORDER BY received_at DESC", (indent_id,))]
     out["version"] = i["updated_at"]
-    out["documents"] = documents(ctx, "indent", indent_id)
+    out["documents"] = [d for d in documents(ctx, "indent", indent_id) if not bill_hidden(ctx, d["id"])]
+    bills = db.rows(ctx.conn, "SELECT * FROM indent_bills WHERE indent_id=? ORDER BY bill_date, created_at", (indent_id,))
+    out["bills"] = [{"id": b["id"], "vendor_name": b["vendor_name"], "bill_no": b["bill_no"], "bill_date": b["bill_date"],
+                     "amount": b["amount"] if rates_visible(ctx) or b["recorded_by"] == ctx.id else None,
+                     "recorded_by": name(ctx, b["recorded_by"]), "can_remove": ctx.me.can(model.PO_CLOSE) or b["recorded_by"] == ctx.id,
+                     "file": next((d for d in out["documents"] if d["id"] == b["document_id"]), None)} for b in bills]
     out["timeline"] = timeline(ctx, "indent", indent_id)
     from . import insights
     out["comments"] = insights.comments(ctx, "indent", indent_id)
@@ -515,6 +548,8 @@ def dashboard(ctx: Ctx, frm: str = "", to: str = "") -> dict:
     month = core.ist().strftime("%Y-%m")
     month_ago = (core.ist() - _dt.timedelta(days=30)).strftime("%Y-%m-%d")
     grns = list_grns(ctx)
+    seen = {i["id"] for i in indents}
+    indent_bills = [b for b in db.rows(ctx.conn, "SELECT indent_id, amount, bill_date FROM indent_bills WHERE company_id=?", (ctx.company_id,)) if b["indent_id"] in seen]
     live_po = [p for p in pos if p["status"] not in ("draft", "cancelled")]
     in_month = (lambda s: within(s)) if period else (lambda s: (s or "")[:7] == month)
     in_30 = (lambda s: within(s)) if period else (lambda s: _day(s) >= month_ago)
@@ -529,7 +564,8 @@ def dashboard(ctx: Ctx, frm: str = "", to: str = "") -> dict:
             "awaiting_delivery": sum(1 for p in pos if p["status"] in ("issued", "partially_fulfilled")),
             "po_value_month": sum(p["total"] or 0 for p in live_po if p["status"] in COMMITTED and p["issued_at"] and in_month(_day(p["issued_at"]) if period else p["issued_at"])),
             # Bills bought without a PO count as ordered too; a rejected one does not.
-            "local_value_month": sum(x["total"] or 0 for x in lps if x["status"] != "rejected" and in_month(x["bill_date"] or x["created_at"])),
+            "local_value_month": sum(x["total"] or 0 for x in lps if x["status"] != "rejected" and in_month(x["bill_date"] or x["created_at"]))
+            + sum(b["amount"] for b in indent_bills if in_month(b["bill_date"])),
             "receipts_30d": sum(1 for g in grns if not g.get("reversed_at") and in_30(g["received_at"])),
             "flagged_receipts": sum(1 for g in grns if g["flagged"] and not g.get("reversed_at") and (not period or within(g["received_at"]))),
             "local_pending": sum(1 for x in lps if x["status"] == "pending_approval"),

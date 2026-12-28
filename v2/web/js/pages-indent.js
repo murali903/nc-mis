@@ -1,6 +1,7 @@
-import { filePicker, pdfButtons, fileActions, printHead, h, icon, GET, POST, PUT, DEL, badge, fdate, fdatetime, num, inr, field, select, section, empty, pageHead, kv, listTable, timelineView, attachments, askRemarks, confirmBox, modal, run, toast, rowsEditor, commentsBox, statusLabel, STATUS_OPTIONS } from './lib.js';
+import { filePicker, pdfButtons, fileActions, printHead, h, icon, GET, POST, PUT, DEL, badge, fdate, fdatetime, num, inr, field, select, section, empty, pageHead, kv, listTable, timelineView, attachments, askRemarks, confirmBox, modal, run, toast, rowsEditor, commentsBox, statusLabel, STATUS_OPTIONS, api, fileLink } from './lib.js';
 import { S, can, mySites, loadLookups } from './state.js';
 import { indentCols } from './pages-home.js';
+import { readPhoto } from './pages-stock.js';
 
 export const indentRoutes = [['/indents', list], ['/indents/new', form], ['/indents/:id', detail], ['/indents/:id/edit', form]];
 
@@ -10,7 +11,7 @@ async function list() {
   return h('div', null, pageHead('Indents', 'Requests for material, from the site to receipt.',
       can('indent.create') ? h('a', { class: 'btn primary', href: '#/indents/new' }, icon('plus', 16), 'New indent') : null),
     listTable({
-      columns: indentCols([{ key: 'items', label: 'Items', cls: 'num' }, { key: 'created_at', label: 'Created', render: (r) => fdate(r.created_at) }, { key: 'priority', label: 'Priority', render: (r) => h('span', { class: 'pill ' + (r.priority === 'urgent' ? 'urgent' : '') }, r.priority) },
+      columns: indentCols([{ key: 'items', label: 'Items', cls: 'num' }, { key: 'amount', label: 'Amount', cls: 'num', render: (r) => r.amount ? inr(r.amount) : '' }, { key: 'created_at', label: 'Created', render: (r) => fdate(r.created_at) }, { key: 'priority', label: 'Priority', render: (r) => h('span', { class: 'pill ' + (r.priority === 'urgent' ? 'urgent' : '') }, r.priority) },
         { key: 'waiting_on_name', label: 'Waiting on', render: (r) => r.waiting_on_name || (r.status === 'in_procurement' ? r.assigned_to_name : '') || '' },
         { key: 'progress', label: 'Received', render: (r) => r.status === 'draft' ? '' : h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('div', { class: 'progress' }, h('i', { style: 'width:' + r.progress + '%' })), h('span', { class: 'small muted' }, r.progress + '%')), csv: (r) => r.progress + '%' }]),
       rows, searchKeys: ['site', 'first_item', 'creator', 'purpose', 'waiting_on_name', 'required_date', 'created_at'], csvName: 'indents', dateKey: (r) => r.submitted_at || r.created_at, dateLabel: 'Raised in',
@@ -105,6 +106,60 @@ function approveDialog(i, btn, refresh) {
       } }, 'Approve')] });
 }
 
+// ---------------------------------------------------------------- bills bought without a PO
+// The bill is attached first; its amount and number are read from it and the person checks them.
+function billFields(shop) {
+  const vendor = h('input', { placeholder: 'Name of the shop', value: shop || '' }), no = h('input', { placeholder: 'Bill number' });
+  const date = h('input', { type: 'date', max: new Date().toISOString().slice(0, 10) });
+  const amount = h('input', { type: 'number', min: '0', step: '0.01', placeholder: 'Total on the bill' });
+  const file = h('input', { type: 'file', accept: 'image/*,.pdf', class: 'sr' });
+  const name = h('span', { class: 'muted' }, 'No file attached');
+  let doc = null;
+  file.addEventListener('change', async () => {
+    const f = file.files[0]; if (!f) return;
+    const fd = new FormData(); fd.append('file', f); fd.append('category', 'bill');
+    const d = await run(null, () => api('POST', '/documents', fd)); if (!d) return;
+    doc = d; name.textContent = d.filename;
+    const isImage = /^image\//.test(d.mime || '');
+    if (!isImage && !/pdf$/.test(d.mime || '')) return;
+    let text;
+    if (isImage) {
+      toast('Reading the bill. This takes a few seconds.');
+      try { text = await readPhoto(f); } catch (e) { toast('The photo could not be read. Type the amount in.'); return; }
+    }
+    const r = await run(null, () => POST('/local/read-bill', { document_id: d.id, text }));
+    if (!r) return;
+    if (r.error) { toast(r.error); return; }
+    const b = r.bill;
+    if (!vendor.value && b.vendor_name) vendor.value = b.vendor_name;
+    if (!no.value && b.bill_no) no.value = b.bill_no;
+    if (b.bill_date) date.value = b.bill_date;
+    if (b.total && !amount.value) amount.value = String(b.total);
+    toast(b.total ? 'Amount read from the bill. Please check it.' : 'No total was found on the bill. Type the amount in.');
+  });
+  const node = h('div', null,
+    h('div', { class: 'actions', style: 'margin-bottom:10px' }, h('button', { class: 'btn sm', type: 'button', onclick: () => file.click() }, icon('upload', 15), 'Attach the bill'), name, file),
+    h('div', { class: 'form-grid' }, field('Bill amount (Rs.)', amount), field('Shop or vendor', vendor), field('Bill number', no), field('Bill date', date)));
+  return { node, filled: () => !!(doc || amount.value), value: () => ({ document_id: doc && doc.id, amount: amount.value, vendor_name: vendor.value, bill_no: no.value, bill_date: date.value }) };
+}
+
+function billDialog(i, done) {
+  const bill = billFields(i.dispatch_source);
+  const m = modal({ wide: true, title: 'Add a bill to ' + i.number, body: [h('p', { class: 'muted' }, 'For material bought or sent without a purchase order. The amount shows on this indent and in the month’s ordered value.'), bill.node],
+    actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), h('button', { class: 'btn primary', onclick: async (e) => {
+      const r = await run(e.currentTarget, () => POST('/indents/' + i.id + '/add-bill', bill.value()), 'Bill added'); if (r) { m.close(); done(); } } }, 'Add bill')] });
+}
+
+function billsTable(i, done) {
+  const total = i.bills.reduce((a, b) => a + (b.amount || 0), 0);
+  return h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', null, h('tr', null, ['Shop', 'Amount', 'Bill', ''].map((t, k) => h('th', { class: k === 1 ? 'num' : '' }, t)))),
+    h('tbody', null, i.bills.map((b) => h('tr', null, h('td', null, b.vendor_name, h('div', { class: 'cell-sub' }, 'Added by ' + b.recorded_by)),
+      h('td', { class: 'num' }, b.amount == null ? '' : inr(b.amount)),
+      h('td', null, (b.bill_no ? b.bill_no + ', ' : '') + fdate(b.bill_date), b.file ? h('div', { class: 'cell-sub' }, fileLink(b.file)) : null),
+      h('td', null, b.can_remove ? h('button', { class: 'btn sm', onclick: async (e) => { const btn = e.currentTarget; if (!(await confirmBox({ title: 'Remove this bill', text: 'Its amount is taken off the indent.', confirm: 'Remove', danger: true }))) return; const r = await run(btn, () => POST('/indents/' + i.id + '/remove-bill', { bill_id: b.id }), 'Bill removed'); if (r) done(); } }, 'Remove') : null)))),
+    i.bill_value != null ? h('tfoot', null, h('tr', null, h('td', null, 'Total without a PO'), h('td', { class: 'num' }, inr(total)), h('td'), h('td'))) : null));
+}
+
 // ---------------------------------------------------------------- detail
 const FLOW = [['draft', 'Draft'], ['pending_approval', 'Approval'], ['approved', 'Approved'], ['in_procurement', 'Procurement'], ['completed', 'Received']];
 function steps(status) {
@@ -146,6 +201,7 @@ async function detail({ id }) {
   if (has('assign')) buttons.push(h('button', { class: 'btn', onclick: () => assignDialog(i, refresh) }, icon('user', 16), can('po.close') ? 'Assign or buy locally' : 'Take this indent'));
   if (has('create_po')) buttons.push(h('a', { class: 'btn primary', href: '#/pos/new?indent=' + id }, icon('cart', 16), 'Create purchase order'));
   if (has('dispatch')) buttons.push(h('button', { class: 'btn', onclick: () => dispatchDialog(i, refresh) }, icon('truck', 16), can('po.create') ? 'Send without a PO' : 'Bought: send to stores'));
+  if (has('add_bill')) buttons.push(h('button', { class: 'btn', onclick: () => billDialog(i, refresh) }, icon('upload', 16), 'Add bill'));
   if (has('receive')) buttons.push(h('a', { class: 'btn primary', href: '#/receipts/new/dispatch/' + id }, icon('package', 16), 'Receive material'));
   if (has('close_short')) buttons.push(h('button', { class: 'btn danger', onclick: withRemarks('close-short', { title: 'Close short', label: 'Why the balance will not be supplied', hint: 'Every item not yet received is closed short and the indent completes.', confirm: 'Close short', danger: true }, 'Closed short') }, 'Close short'));
 
@@ -161,7 +217,7 @@ async function detail({ id }) {
 
   const side = [
     section('Details', kv([['Site', i.site + ' (' + i.site_code + ')'], ['Raised by', i.creator], ['Needed by', fdate(i.required_date)], ['Sent from', i.dispatch_source], ['Expected at site', i.dispatch_expected ? fdate(i.dispatch_expected) : null], ['Priority', h('span', { class: 'pill ' + (i.priority === 'urgent' ? 'urgent' : '') }, i.priority)],
-      ['Purpose', i.purpose], ['Submitted', fdatetime(i.submitted_at)], ['Handled by', i.assigned_to_name]])),
+      ['Purpose', i.purpose], ['Amount', i.amount ? inr(i.amount) + (i.po_value && i.bill_value ? ' (PO ' + inr(i.po_value) + ', without PO ' + inr(i.bill_value) + ')' : '') : null], ['Submitted', fdatetime(i.submitted_at)], ['Handled by', i.assigned_to_name]])),
     section('Documents & Drawings', attachments({ docs: i.documents, entityType: 'indent', entityId: id, kinds: true, items: i.items, canAdd: has('edit') || has('create_po'), canRemove: has('edit') || has('create_po'), onChange: () => {} })),
   ];
   const discuss = i.status === 'draft' ? null : section('Discussion', commentsBox({ comments: i.comments, kind: 'indent', id }));
@@ -170,6 +226,7 @@ async function detail({ id }) {
     i.status === 'draft' ? null : section('Purchase orders (' + i.pos.length + ')', i.pos.length ? listTable({ columns: [
       { key: 'number', label: 'PO', render: (r) => h('a', { href: '#/pos/' + r.id, class: 'mono' }, r.number || 'Draft') }, { key: 'vendor', label: 'Vendor', render: (r) => r.vendor || '' },
       { key: 'total', label: 'Value', cls: 'num', render: (r) => r.total == null ? '' : inr(r.total) }, { key: 'status', label: 'Status', render: (r) => badge(r.status) }], rows: i.pos, onRow: (r) => { location.hash = '#/pos/' + r.id; } }) : h('p', { class: 'muted' }, 'No purchase order yet.')),
+    i.bills.length ? section('Bills without a PO (' + i.bills.length + ')', billsTable(i, refresh)) : null,
     i.grns.length ? section('Receipts (' + i.grns.length + ')', listTable({ columns: [{ key: 'number', label: 'GRN', render: (r) => h('a', { href: '#/receipts/' + r.id, class: 'mono' }, r.number) }, { key: 'received_at', label: 'Received', render: (r) => fdatetime(r.received_at) },
       { key: 'received_by', label: 'By' }, { key: 'flagged', label: 'Condition', render: (r) => r.flagged ? h('span', { class: 'badge danger' }, 'Damaged or rejected') : h('span', { class: 'badge success' }, 'Good') }], rows: i.grns, onRow: (r) => { location.hash = '#/receipts/' + r.id; } })) : null,
   ];
@@ -197,11 +254,13 @@ function dispatchDialog(i, done) {
   const rem = h('textarea', { rows: 3, placeholder: 'What is being sent, vehicle or challan number' });
   const src = h('input', { placeholder: 'e.g. Own stock at Kokapet, or the vendor name' });
   const due = h('input', { type: 'date', min: new Date().toISOString().slice(0, 10) });
+  const bill = billFields('');
   const m = modal({ wide: true, title: 'Send material to site without a purchase order', body: [
     h('p', { class: 'muted' }, 'Use this for stock sent from another site or the central store. The storekeeper then receives it against a GRN.'),
     h('table', { class: 'table items' }, h('thead', null, h('tr', null, ['Material', 'Open', 'Send now'].map((t, k) => h('th', { class: k ? 'num' : '' }, t)))),
-      h('tbody', null, open.map((x, k) => h('tr', null, h('td', null, x.description), h('td', { class: 'num' }, num(x.open_to_order) + ' ' + x.unit), h('td', { class: 'num' }, inputs[k]))))), h('div', { class: 'form-grid', style: 'margin-top:12px' }, field('Source: own stock, another site or a vendor', src, { required: true }), field('Expected at site on', due, { required: true })), field('Notes', rem, { required: true })],
+      h('tbody', null, open.map((x, k) => h('tr', null, h('td', null, x.description), h('td', { class: 'num' }, num(x.open_to_order) + ' ' + x.unit), h('td', { class: 'num' }, inputs[k]))))), h('div', { class: 'form-grid', style: 'margin-top:12px' }, field('Source: own stock, another site or a vendor', src, { required: true }), field('Expected at site on', due, { required: true })), field('Notes', rem, { required: true }),
+      h('h4', { style: 'margin:14px 0 4px' }, 'Bill (if it was bought)'), h('p', { class: 'muted' }, 'Leave empty for own stock. You can also add it later with Add bill.'), bill.node],
     actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), h('button', { class: 'btn primary', onclick: async (e) => {
       const lines = open.map((x, k) => ({ item_id: x.id, quantity: Number(inputs[k].value || 0) }));
-      const r = await run(e.currentTarget, () => POST('/indents/' + i.id + '/dispatch', { lines, remarks: rem.value, source: src.value, expected_date: due.value }), 'Recorded as sent to site'); if (r) { m.close(); done(); } } }, 'Mark as sent')] });
+      const r = await run(e.currentTarget, () => POST('/indents/' + i.id + '/dispatch', { lines, remarks: rem.value, source: src.value, expected_date: due.value, bill: bill.filled() ? { ...bill.value(), vendor_name: bill.value().vendor_name || src.value } : null }), 'Recorded as sent to site'); if (r) { m.close(); done(); } } }, 'Mark as sent')] });
 }
