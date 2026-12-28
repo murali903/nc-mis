@@ -231,6 +231,8 @@ def _detail(ctx: Ctx, a: scope.Access, wo: dict) -> dict:
         "sd_pct": float(rev["sd_pct"]) if rev["sd_pct"] is not None else None, "terms": rev["terms"],
         "vendor_status": vendors[wo["vendor_id"]]["status"],
         "approver": approver(ctx, wo, value),
+        # submitting a draft someone else raised is this person's approval of it, and the screen says so
+        "submit_is_approval": wo["status"] == ws.DRAFT and wo["created_by"] != ctx.id,
         "gst": _gst(ctx, wo),
         "in_charge_id": wo["in_charge_id"], "in_charge_name": _name(ctx, wo["in_charge_id"]),
         "submitted_by_name": _name(ctx, wo["submitted_by"]), "submitted_at": wo["submitted_at"],
