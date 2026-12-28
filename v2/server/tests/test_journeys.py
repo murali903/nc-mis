@@ -696,6 +696,42 @@ class Journey(unittest.TestCase):
         b = self.c.post("/api/indents", headers=h, json=body).json()
         self.assertEqual(a["id"], b["id"])
 
+    # -- 30. amounts on an indent bought without a PO
+    def bill_file(self, who):
+        return self.call(who, "POST", "/documents", files={"file": ("bill.pdf", b"%PDF-1.4 bill", "application/pdf")}, data={"category": "bill"}).json()["id"]
+
+    def a_bill(self, who, amount=4500, no="B-1", shop="ZZ Hardware"):
+        return {"amount": amount, "bill_no": no, "vendor_name": shop, "document_id": self.bill_file(who)}
+
+    def test_30_indent_bills_without_po(self):
+        i = self.approved_indent()
+        lines = [{"item_id": i["items"][0]["id"], "quantity": 5}]
+        send = {"lines": lines, "remarks": "bought", "source": "ZZ Hardware", "expected_date": soon(1)}
+        self.assertNotIn("add_bill", i["actions"])   # nothing sent yet
+        self.refused("proc", "POST", "/indents/%s/add-bill" % i["id"], json=self.a_bill("proc"))
+        month = lambda: self.call("md", "GET", "/dashboard").json()["more"]["local_value_month"]
+        before = month()
+        # a bad bill stops the whole dispatch
+        self.refused("proc", "POST", "/indents/%s/dispatch" % i["id"], "attach", json={**send, "bill": {"amount": 10}})
+        self.assertEqual(self.call("proc", "GET", "/indents/" + i["id"]).json()["items"][0]["dispatched"], 0)
+        d = self.call("proc", "POST", "/indents/%s/dispatch" % i["id"], json={**send, "bill": self.a_bill("proc")}).json()
+        self.assertEqual((d["amount"], d["bill_value"], len(d["bills"])), (4500, 4500, 1))
+        self.assertIn("add_bill", d["actions"])
+        self.assertEqual(month(), before + 4500)
+        self.assertEqual(next(x for x in self.call("md", "GET", "/indents").json() if x["id"] == i["id"])["amount"], 4500)
+        # the same shop's bill number is counted once, here and as a local purchase
+        self.refused("proc", "POST", "/indents/%s/add-bill" % i["id"], "already", json=self.a_bill("proc"))
+        self.refused("store1", "POST", "/local", "already", json={"site_id": self.site("GCB"), "vendor_name": "zz hardware", "bill_no": "b-1",
+                     "bill_date": soon(0), "bill_total": 4500, "items": [], "document_ids": [self.bill_file("store1")]})
+        # someone without rates sees neither the amount nor the file
+        seen = self.call("site1", "GET", "/indents/" + i["id"]).json()
+        self.assertEqual((seen["amount"], seen["bills"][0]["amount"], seen["bills"][0]["file"], seen["documents"]), (None, None, None, []))
+        doc = d["bills"][0]["file"]["id"]
+        self.assertEqual(self.call("site1", "GET", "/documents/%s/file" % doc, ok=False).status_code, 403)
+        self.refused("proc", "DELETE", "/documents/" + doc, "recorded bill")
+        d = self.call("proc", "POST", "/indents/%s/remove-bill" % i["id"], json={"bill_id": d["bills"][0]["id"]}).json()
+        self.assertEqual((d["amount"], d["bills"], month()), (None, [], before))
+
 
 if __name__ == "__main__":
     unittest.main()

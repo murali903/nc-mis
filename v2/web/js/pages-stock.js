@@ -117,7 +117,7 @@ function loadReader() {
   })().catch((e) => { ocrReady = null; throw e; });
   return ocrReady;
 }
-async function readPhoto(blob) { return (await (await loadReader()).recognize(await blob.arrayBuffer())).text; }
+export async function readPhoto(blob) { return (await (await loadReader()).recognize(await blob.arrayBuffer())).text; }
 
 async function lpForm() {
   if (S.lookups) setTimeout(() => loadReader().catch(() => {}), 1500);   // get the photo reader ready while the form is filled

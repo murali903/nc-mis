@@ -215,6 +215,7 @@ def delete_user(ctx: Ctx, mid: str) -> dict:
                 "SELECT COUNT(*) FROM members WHERE reports_to=? OR reports_to=? OR reports_to=?",
                 "SELECT COUNT(*) FROM grns WHERE received_by=? OR reversed_by=? OR received_by=?",
                 "SELECT COUNT(*) FROM local_purchases WHERE recorded_by=? OR waiting_on=? OR decided_by=?",
+                "SELECT COUNT(*) FROM indent_bills WHERE recorded_by=? OR recorded_by=? OR recorded_by=?",
                 "SELECT COUNT(*) FROM documents WHERE uploaded_by=? OR uploaded_by=? OR uploaded_by=?",
                 "SELECT COUNT(*) FROM comments WHERE author_id=? OR author_id=? OR author_id=?",
                 "SELECT COUNT(*) FROM events WHERE actor_id IN (?,?,?) AND type NOT LIKE 'admin.%'"):

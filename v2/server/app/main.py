@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import accounts, admin, billread, pdfdocs, core, db, indents, insights, pos, receipts, storage, views
+from . import accounts, admin, billread, bills, pdfdocs, core, db, indents, insights, pos, receipts, storage, views
 from .core import Ctx, Forbidden, NotFound
 from .domain import model
 from .domain.model import RuleError
@@ -406,7 +406,10 @@ INDENT_ACTIONS = {
     "escalate": lambda c, i, d: indents.escalate(c, i, remarks(d)),
     "take-over": lambda c, i, d: indents.take_over(c, i, remarks(d)),
     "assign": lambda c, i, d: indents.assign(c, i, d.get("buyer_id")),
-    "dispatch": lambda c, i, d: indents.dispatch(c, i, d.get("lines"), remarks(d), d.get("source"), d.get("expected_date")),
+    "dispatch": lambda c, i, d: (indents.dispatch(c, i, d.get("lines"), remarks(d), d.get("source"), d.get("expected_date")),
+                                  bills.add(c, i, d["bill"]) if d.get("bill") else None),
+    "add-bill": lambda c, i, d: bills.add(c, i, d),
+    "remove-bill": lambda c, i, d: bills.remove(c, i, d.get("bill_id")),
     "close-short": lambda c, i, d: indents.close_short(c, i, remarks(d)),
 }
 
@@ -662,8 +665,8 @@ async def upload(request: Request, file: UploadFile = File(...), entity_type: st
 def read_bill(request: Request, data: dict = Body(...)):
     """Read an uploaded bill (its own text, or the text the browser read from a photo) for the form to fill. Nothing is saved."""
     def go(ctx: Ctx):
-        if not (ctx.me.can(model.RECEIPT_RECORD) or ctx.me.can(model.PO_CLOSE)):
-            raise Forbidden("Only a storekeeper or the procurement manager records local purchases")
+        if not any(ctx.me.can(p) for p in (model.RECEIPT_RECORD, model.PO_CLOSE, model.PO_CREATE, model.LOCAL_BUY)):
+            raise Forbidden("Only a storekeeper or a buyer records bills")
         d = db.row(ctx.conn, "SELECT * FROM documents WHERE id=? AND company_id=? AND uploaded_by=?", (str(data.get("document_id") or ""), ctx.company_id, ctx.id))
         if not d:
             raise NotFound("File not found")
@@ -702,7 +705,9 @@ def _doc_for(ctx: Ctx, did: str) -> dict:
     if not d:
         raise NotFound("File not found")
     ok = d["uploaded_by"] == ctx.id or ctx.me.can(model.ADMIN)
-    if not ok and d["entity_type"] == "indent":
+    if d["entity_type"] == "indent" and views.bill_hidden(ctx, did):
+        ok = False
+    elif not ok and d["entity_type"] == "indent":
         ok = views.can_see_indent(ctx, db.row(ctx.conn, "SELECT * FROM indents WHERE id=?", (d["entity_id"],)))
     elif not ok and d["entity_type"] == "po":
         ok = views.can_see_po(ctx, db.row(ctx.conn, "SELECT * FROM pos WHERE id=?", (d["entity_id"],)))
@@ -747,6 +752,8 @@ def delete_doc(did: str, request: Request):
             raise Forbidden("Only the person who attached a file can remove it")
         if d["entity_type"] in ("grn", "lp"):
             raise RuleError("Files on a receipt or a local purchase cannot be removed")
+        if db.row(ctx.conn, "SELECT 1 AS x FROM indent_bills WHERE document_id=?", (did,)):
+            raise RuleError("This file is a recorded bill. Remove the bill first.")
         if d["entity_type"] == "indent":
             i = indents.load(ctx, d["entity_id"])
             if i["status"] not in indents.EDITABLE and not ctx.me.can(model.PO_CREATE):
