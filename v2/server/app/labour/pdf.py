@@ -281,6 +281,13 @@ def bill_pdf(ctx: Ctx, bill_id) -> tuple[bytes, str]:
     if d["debits"]:
         story += [Spacer(1, 2 * mm), P("DEBITS", "label"),
                   pdfdocs._table([("Category", False), ("Remark", False), ("Amount", True)], [[x["category_name"], x["note"], inr(x["amount"])] for x in d["debits"]], [40 * mm, W - 70 * mm, 30 * mm])]
+    if d["backup"]["rows"]:
+        story += [Spacer(1, 3 * mm), P("ATTENDANCE BEHIND THE DAILY-WAGE LINES (FROM THE APPROVED DAILY LABOUR REPORTS)", "label"),
+                  pdfdocs._table([("Date", False), ("Category", False), ("Full day", True), ("Half day", True), ("Man-days", True), ("Overtime (h)", True), ("Used for", False), ("Entered / confirmed", False)],
+                                 [[fdate(x["day"]), x["category"], num(x["full_day"]), num(x["half_day"]), num(x["man_days"]), num(x["ot_hours"]) if x["ot_hours"] else "", x["purpose"] or "",
+                                   "%s / %s" % (x["entered_by_name"] or "", x["confirmed_by_name"] or "")] for x in d["backup"]["rows"]]
+                                 + [["Total", "", "", "", num(d["backup"]["man_days"]), num(d["backup"]["ot_hours"]) if d["backup"]["ot_hours"] else "", "%d day%s" % (d["backup"]["days"], "" if d["backup"]["days"] == 1 else "s"), ""]],
+                                 [22 * mm, 26 * mm, 15 * mm, 15 * mm, 17 * mm, 19 * mm, W - 154 * mm, 40 * mm])]
     story += [Spacer(1, 3 * mm),
               pdfdocs._pair(pdfdocs._box("Work done on this work order", [("Till previous bill", "Rs. " + inr(pos["work_previous"])), ("This bill", "Rs. " + inr(pos["work_this"])),
                                                                           ("Cumulative", "Rs. " + inr(pos["work_cumulative"]))], W / 2 - 2 * mm),

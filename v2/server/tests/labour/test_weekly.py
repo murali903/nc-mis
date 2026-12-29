@@ -196,3 +196,18 @@ class Documents(WCase):
         sh = load_workbook(io.BytesIO(pdf.payment_list_xlsx(self.as_("acc"), p["id"])[0])).active
         rows = [[c.value for c in r] for r in sh.iter_rows(min_row=6, max_row=7)]
         self.assertEqual([(r[0], r[9], r[16]) for r in rows], [("WP/CIF/0001-01", 6800, "Advance"), ("CIF/WO/001/RAB-1", 5076, "Weekly bill")])
+
+
+class Backup(WCase):
+    def test_a_bill_shows_the_attendance_behind_it_before_and_after_approval(self):
+        p = self.make()
+        bid = self.bill_of(p)["bill_id"]
+        k = bills.get_bill(self.as_("qs"), bid)["backup"]
+        self.assertEqual((k["days"], k["man_days"], k["ot_hours"], k["by_category"]), (3, 6.0, 0.0, [{"category": "Carpenter", "man_days": 6.0, "ot_hours": 0.0, "days": 3}]))
+        self.assertEqual([(r["day"], r["category"], r["full_day"], r["man_days"], r["purpose"], r["entered_by_name"], r["confirmed_by_name"]) for r in k["rows"]],
+                         [(day(n), "Carpenter", 2, 2.0, "Shifting props", "Shiva", "Project Manager") for n in (-2, -1, 0)])
+        pay.pm_approve(self.as_("pm"), p["id"])
+        pay.final_approve(self.as_("md"), p["id"])
+        self.assertEqual(bills.get_bill(self.as_("acc"), bid)["backup"]["man_days"], 6.0)          # kept with the approved bill
+        from app.labour import pdf
+        self.assertTrue(pdf.bill_pdf(self.as_("md"), bid)[0].startswith(b"%PDF"))

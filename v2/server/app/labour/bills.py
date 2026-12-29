@@ -110,6 +110,29 @@ def _unbilled(ctx: Ctx, wo_id: str, upto: str) -> tuple[dict, dict, list[str]]:
     return totals, days, sorted(entries)
 
 
+def backup(ctx: Ctx, b: dict) -> dict:
+    """The attendance behind the daily-wage and overtime lines of a bill: every approved daily labour report it draws on, day by
+    day and category by category, with who entered and who confirmed it. For an approved bill these are the entries the bill
+    locked; for a bill still open, the approved entries up to its period end that no bill has taken yet."""
+    if b["status"] == br.APPROVED:
+        where, args = "e.locked_by_bill_id=?", (b["id"],)
+    else:
+        where, args = "e.wo_id=? AND d.status='approved' AND d.day<=? AND e.locked_by_bill_id IS NULL", (b["wo_id"], b["period_to"])
+    rows, totals = [], {}
+    for r in db.rows(ctx.conn, """SELECT d.day, d.site_id, d.revision_no, e.engineer_id, e.confirmed_by, e.nmr_purpose, l.labour_category_id, c.name category,
+                                         l.nmr_full, l.nmr_half, l.nmr_ot_hours
+                                  FROM lb_attendance_entries e JOIN lb_attendance_days d ON d.id=e.day_id JOIN lb_attendance_lines l ON l.entry_id=e.id
+                                  JOIN lb_labour_categories c ON c.id=l.labour_category_id
+                                  WHERE %s AND (l.nmr_full>0 OR l.nmr_half>0 OR l.nmr_ot_hours>0) ORDER BY d.day, c.name""" % where, args):
+        md, ot = mandays.man_days(r["nmr_full"], r["nmr_half"]), _d(r["nmr_ot_hours"])
+        rows.append({"day": r["day"], "site_id": r["site_id"], "revision_no": r["revision_no"], "category": r["category"], "full_day": int(r["nmr_full"] or 0), "half_day": int(r["nmr_half"] or 0),
+                     "man_days": float(md), "ot_hours": float(ot), "purpose": r["nmr_purpose"], "entered_by_name": _name(ctx, r["engineer_id"]), "confirmed_by_name": _name(ctx, r["confirmed_by"])})
+        t = totals.setdefault(r["category"], {"category": r["category"], "man_days": ZERO, "ot_hours": ZERO, "days": set()})
+        t["man_days"] += md; t["ot_hours"] += ot; t["days"].add(r["day"])
+    return {"rows": rows, "by_category": [{"category": t["category"], "man_days": float(t["man_days"]), "ot_hours": float(t["ot_hours"]), "days": len(t["days"])} for t in totals.values()],
+            "days": len({r["day"] for r in rows}), "man_days": float(sum((t["man_days"] for t in totals.values()), ZERO)), "ot_hours": float(sum((t["ot_hours"] for t in totals.values()), ZERO))}
+
+
 def advance_outstanding(ctx: Ctx, wo_id: str) -> Decimal:
     r = db.row(ctx.conn, "SELECT COALESCE(SUM(paid_amount), 0) p, COALESCE(SUM(recovered_amount), 0) r FROM lb_advances WHERE wo_id=? AND status='paid'", (wo_id,))
     return _d(r["p"]) - _d(r["r"])
@@ -677,6 +700,7 @@ def get_bill(ctx: Ctx, bill_id) -> dict:
     out["computation"] = {k: float(f[k]) for k in ("gross_amount", "gst_amount", "bill_total", "sd_amount", "tds_amount", "recovery_amount", "recovery_max", "debit_amount", "net_payable",
                                                     "recoverable_from_vendor", "sd_pct", "gst_rate", "tds_rate")}
     out["computation"]["problem"] = f["problem"]
+    out["backup"] = backup(ctx, b)
     out["recovery_asked"] = float(b["recovery_asked"]) if b["recovery_asked"] is not None else None
     # every part counts as work done: work order items, extra items and rate differences (the same gross the computation uses)
     done_before = _d(db.row(ctx.conn, "SELECT COALESCE(SUM(gross_amount), 0) g FROM lb_bills WHERE wo_id=? AND status='approved' AND seq<?", (wo["id"], b["seq"]))["g"])

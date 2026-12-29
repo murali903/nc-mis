@@ -26,6 +26,32 @@ async function openFile(path, name) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
+// The attendance behind the daily-wage and overtime lines: which approved daily labour reports, which dates, how many workers.
+function backupCard(b) {
+  const k = b.backup;
+  if (!k || !k.rows.length) return null;
+  const billed = b.lines.filter((l) => !l.typed);
+  const md = billed.filter((l) => l.basis === 'nmr').reduce((n, l) => n + l.quantity, 0), ot = billed.filter((l) => l.basis === 'nmr_ot').reduce((n, l) => n + l.quantity, 0);
+  const differs = Math.abs(md - k.man_days) > 0.001 || Math.abs(ot - k.ot_hours) > 0.001;
+  const days = [...new Set(k.rows.map((r) => r.day))];
+  const card = section('Attendance behind this bill',
+    h('p', { class: 'muted' }, 'The daily-wage and overtime quantities above come from these approved daily labour reports: ' + days.length + (days.length === 1 ? ' day, ' : ' days, ')
+      + num(k.man_days) + ' man-days' + (k.ot_hours ? ' and ' + num(k.ot_hours) + ' overtime hours' : '') + '. Open a date to see the full report of that day.'),
+    differs ? h('div', { class: 'callout warn' }, icon('alert'), h('div', null, h('b', null, 'The bill is for less than the reports show. '),
+      'Reports: ' + num(k.man_days) + ' man-days' + (k.ot_hours ? ', ' + num(k.ot_hours) + ' h overtime' : '') + '. Billed: ' + num(md) + ' man-days' + (ot || k.ot_hours ? ', ' + num(ot) + ' h overtime' : '') + '. The reason is in the remark on the line.')) : null,
+    h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+      h('thead', null, h('tr', null, h('th', null, 'Date'), h('th', null, 'Category'), h('th', { class: 'num' }, 'Full day'), h('th', { class: 'num' }, 'Half day'), h('th', { class: 'num' }, 'Man-days'),
+        h('th', { class: 'num' }, 'Overtime (h)'), h('th', null, 'Used for'), h('th', null, 'Entered by'), h('th', null, 'Confirmed by'))),
+      h('tbody', null, k.rows.map((r) => h('tr', null,
+        h('td', null, h('a', { href: '#/labour/dlr/' + r.site_id + '/' + r.day }, fdate(r.day)), r.revision_no ? h('span', { class: 'muted small' }, ' R' + r.revision_no) : null),
+        h('td', null, r.category), h('td', { class: 'num' }, r.full_day || ''), h('td', { class: 'num' }, r.half_day || ''), h('td', { class: 'num' }, h('strong', null, num(r.man_days))),
+        h('td', { class: 'num' }, r.ot_hours ? num(r.ot_hours) : ''), h('td', null, r.purpose || ''), h('td', null, r.entered_by_name || ''), h('td', null, r.confirmed_by_name || ''))),
+        k.by_category.map((c) => h('tr', { style: 'background:#fcfbfa' }, h('td', null, h('strong', null, 'Total')), h('td', null, h('strong', null, c.category)), h('td', null, ''), h('td', null, ''),
+          h('td', { class: 'num' }, h('strong', null, num(c.man_days))), h('td', { class: 'num' }, c.ot_hours ? h('strong', null, num(c.ot_hours)) : ''), h('td', null, c.days + (c.days === 1 ? ' day' : ' days')), h('td', null, ''), h('td', null, '')))))));
+  card.id = 'bill-backup';
+  return card;
+}
+
 // ---------------------------------------------------------------- all bills and SD releases
 async function home() {
   const view = h('div');
@@ -105,7 +131,7 @@ async function one({ id }) {
       const q = qty(l), note = h('input', { value: l.note || '', maxlength: 300, placeholder: l.typed ? 'Remark' : 'Why less than the reports', style: 'min-width:140px', disabled: !edit });
       inputs.push({ id: l.id, q, note });
       return h('tr', null, h('td', null, h('strong', null, l.description), l.typed ? null : h('div', { class: 'muted small' }, 'From approved daily labour reports: ' + num(l.quantity_available) + ' ' + l.unit + ' not yet billed'),
-        !l.typed && l.days.length ? h('details', { class: 'small' }, h('summary', null, 'Day by day'), l.days.map((x) => h('div', null, fdate(x.day) + ': ' + num(x.quantity) + (x.purpose ? ' · ' + x.purpose : '')))) : null,
+        !l.typed && b.backup && b.backup.rows.length ? h('div', { class: 'small' }, h('a', { href: '#', onclick: (e) => { e.preventDefault(); const t = document.getElementById('bill-backup'); if (t) t.scrollIntoView({ behavior: 'smooth' }); } }, 'See the attendance behind this')) : null,
         edit ? h('div', { style: 'margin-top:4px' }, note) : (l.note ? h('div', { class: 'muted small' }, l.note) : null)),
       h('td', null, l.unit), h('td', { class: 'num' }, l.wo_quantity == null ? '' : num(l.wo_quantity)), h('td', { class: 'num' }, inr(l.rate)), h('td', { class: 'num' }, num(l.previous_quantity)),
       h('td', { class: 'num' }, edit ? q : h('strong', null, num(l.quantity))), h('td', { class: 'num' }, num(l.cumulative_quantity)), h('td', { class: 'num' }, l.balance_quantity == null ? '' : num(l.balance_quantity)),
@@ -175,6 +201,7 @@ async function one({ id }) {
         h('thead', null, h('tr', null, h('th', null, 'Item'), h('th', null, 'Unit'), h('th', { class: 'num' }, 'Work order qty'), h('th', { class: 'num' }, 'Rate'), h('th', { class: 'num' }, 'Till previous'),
           h('th', { class: 'num' }, 'This bill'), h('th', { class: 'num' }, 'Cumulative'), h('th', { class: 'num' }, 'Balance'), h('th', { class: 'num' }, 'Amount'))), h('tbody', null, partA))),
         h('p', { class: 'muted small', style: 'margin-top:8px' }, 'Piece rate: type the quantity measured for this bill (a negative figure corrects an earlier over-measurement). Daily wage and overtime come from the approved daily labour reports and can only be reduced, with a remark.')),
+      backupCard(b),
       edit || b.extras.length ? section('Part B: extra items', edit
         ? [h('table', { class: 'table' }, h('thead', null, h('tr', null, h('th', null, 'Description'), h('th', null, 'Unit'), h('th', null, 'Quantity'), h('th', null, 'Rate (Rs.)'), h('th', null, 'Reason'), h('th'))), exBody),
           h('button', { class: 'btn sm', type: 'button', style: 'margin-top:10px', onclick: () => addExtra(null) }, icon('plus', 15), 'Add an extra item')]
