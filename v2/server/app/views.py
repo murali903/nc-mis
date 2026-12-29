@@ -216,6 +216,25 @@ def indent_row(ctx: Ctx, i: dict) -> dict:
             "overdue": bool(i["required_date"] and i["required_date"] < today().isoformat() and i["status"] in ("approved", "in_procurement"))}
 
 
+def list_without_po(ctx: Ctx) -> list[dict]:
+    """Indents where something was supplied without a purchase order, with the bills recorded for it."""
+    bought = {r["indent_id"] for r in db.rows(ctx.conn, "SELECT DISTINCT x.indent_id FROM indent_items x JOIN indents i ON i.id=x.indent_id "
+                                                         "WHERE i.company_id=? AND (x.dispatched>0 OR x.closed_short>0)", (ctx.company_id,))}
+    bills: dict = {}
+    for b in db.rows(ctx.conn, "SELECT b.indent_id, b.vendor_name, b.amount, b.recorded_by FROM indent_bills b LEFT JOIN local_purchases l ON l.id=b.lp_id "
+                               "WHERE b.company_id=? AND COALESCE(l.status,'')<>'rejected'", (ctx.company_id,)):
+        bills.setdefault(b["indent_id"], []).append(b)
+    out = []
+    for i in list_indents(ctx):
+        if i["id"] not in bought and i["id"] not in bills:
+            continue
+        mine = bills.get(i["id"], [])
+        seen = [b["amount"] for b in mine if rates_visible(ctx) or b["recorded_by"] == ctx.id]
+        out.append({**i, "source": i["dispatch_source"] or ", ".join(sorted({b["vendor_name"] for b in mine})), "bills": len(mine),
+                    "bill_amount": round(sum(seen), 2) if seen else None})
+    return out
+
+
 def list_indents(ctx: Ctx) -> list[dict]:
     below = everyone_below(ctx.id, ctx.members)
     rows = db.rows(ctx.conn, "SELECT * FROM indents WHERE company_id=? ORDER BY COALESCE(submitted_at, created_at) DESC", (ctx.company_id,))

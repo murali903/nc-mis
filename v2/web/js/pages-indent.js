@@ -3,7 +3,7 @@ import { S, can, mySites, loadLookups } from './state.js';
 import { indentCols } from './pages-home.js';
 import { readPhoto } from './pages-stock.js';
 
-export const indentRoutes = [['/indents', list], ['/indents/new', form], ['/indents/:id', detail], ['/indents/:id/edit', form]];
+export const indentRoutes = [['/indents', list], ['/indents/new', form], ['/indents/:id', detail], ['/indents/:id/edit', form], ['/without-po', withoutPo]];
 
 async function list() {
   const rows = await GET('/indents');
@@ -17,6 +17,20 @@ async function list() {
       rows, searchKeys: ['site', 'first_item', 'creator', 'purpose', 'waiting_on_name', 'required_date', 'created_at'], csvName: 'indents', dateKey: (r) => r.submitted_at || r.created_at, dateLabel: 'Raised in',
       filters: [{ key: 'status', label: 'All statuses', options: STATUS_OPTIONS(['draft', 'pending_approval', 'returned_for_revision', 'rejected', 'approved', 'in_procurement', 'completed', 'cancelled']) }, { key: 'site', label: 'All sites', options: sites }],
       onRow: (r) => { location.hash = '#/indents/' + r.id; }, emptyMsg: 'No indents yet', initialSort: null }));
+}
+
+// ---------------------------------------------------------------- supplied without a purchase order
+async function withoutPo() {
+  const rows = await GET('/without-po');
+  const sites = [...new Map(rows.map((r) => [r.site, [r.site, r.site]])).values()];
+  const open = (r) => { location.hash = '#/indents/' + r.id; };
+  return h('div', null, pageHead('Without PO', 'Indents where material was bought or sent without a purchase order. Open one and choose Add bill to record its value.'),
+    listTable({ columns: [{ key: 'number', label: 'Indent', render: (r) => h('a', { class: 'mono', href: '#/indents/' + r.id }, r.number) }, { key: 'site', label: 'Site' },
+      { key: 'first_item', label: 'Material', render: (r) => (r.first_item || '') + (r.items > 1 ? ' +' + (r.items - 1) + ' more' : '') }, { key: 'source', label: 'From', render: (r) => r.source || '' },
+      { key: 'bill_amount', label: 'Amount', cls: 'num', render: (r) => r.bill_amount != null ? inr(r.bill_amount) : h('span', { class: 'badge warn' }, r.bills ? 'Added' : 'No bill yet') },
+      { key: 'status', label: 'Status', render: (r) => badge(r.stage || r.status) }],
+    rows, searchKeys: ['number', 'site', 'first_item', 'source'], csvName: 'without-po', onRow: open, emptyMsg: 'Nothing has been bought or sent without a PO yet',
+    filters: [{ key: 'site', label: 'All sites', options: sites }] }));
 }
 
 // ---------------------------------------------------------------- form
