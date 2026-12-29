@@ -3,6 +3,9 @@
 import { h, mount, GET, POST, run, toast, icon, fdate, fdatetime, modal, field, select, section, pageHead, empty, listTable, askRemarks, confirmBox, session } from '../lib.js';
 import { L } from './state.js';
 
+// the values of one column, for a filter's choices
+const uniq = (rows, key) => [...new Set(rows.map((r) => r[key]).filter((v) => v != null && v !== ''))].sort().map((c) => [c, c]);
+
 // index.js imports this file, so the sign-in status is re-read here directly (it feeds the "waiting" count).
 const loadLabour = async () => { try { L.status = await GET('/labour/status'); } catch (e) { /* keep what we have */ } };
 
@@ -46,11 +49,13 @@ async function home({ query }) {
   ];
   mount(view, pageHead('DLR register', 'The daily labour report of every project, and whether it is approved.'), waiting,
     section('All projects', h('div', { style: 'margin-bottom:12px' }, date),
-      p.projects.length ? listTable({ columns, rows: p.projects, searchKeys: ['code', 'name'], onRow: (r) => { location.hash = dayHref(r.site_id, p.day); } })
+      p.projects.length ? listTable({ columns, rows: p.projects, searchKeys: ['code', 'name'], onRow: (r) => { location.hash = dayHref(r.site_id, p.day); }, filterKey: 'labour-dlr',
+        filters: [{ key: 'code', label: 'All projects', options: uniq(p.projects, 'code') }, { key: 'status_name', label: 'All statuses', options: uniq(p.projects, 'status_name') }] })
         : empty('No project with labour yet', 'A project appears here once it has an active work order or a labour entry.')),
     section('Missing DLR: last ' + miss.days_back + ' days', miss.missing.length
       ? listTable({ columns: [{ key: 'day', label: 'Date', render: (r) => fdate(r.day) }, { key: 'code', label: 'Project', render: (r) => h('strong', null, r.code) }, { key: 'status_name', label: 'Status', render: (r) => dayBadge(r) }],
-        rows: miss.missing, searchKeys: ['code'], onRow: (r) => { location.hash = dayHref(r.site_id, r.day); } })
+        rows: miss.missing, searchKeys: ['code'], onRow: (r) => { location.hash = dayHref(r.site_id, r.day); }, dateKey: 'day', dateLabel: 'Dates in',
+        filters: [{ key: 'code', label: 'All projects', options: uniq(miss.missing, 'code') }, { key: 'status_name', label: 'All statuses', options: uniq(miss.missing, 'status_name') }] })
       : empty('Nothing is missing', 'Every past date is approved or marked as a no-work day.')));
   return view;
 }

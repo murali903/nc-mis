@@ -13,9 +13,19 @@ const group = (label, kids, hint) => h('div', { class: 'field' }, h('span', null
 async function vendorsPage() {
   const view = h('div');
   let data = await GET('/labour/vendors');
+  const tag = () => data.vendors.forEach((v) => { v._gst = v.gst_registered ? 'GST registered' : 'Not registered'; });
+  tag();
+  let trade = '';
+  const tradePick = () => {
+    const names = [...new Set(data.vendors.flatMap((v) => v.trade_names))].sort();
+    const sel = select([['', 'All trades']].concat(names.map((t) => [t, t])), trade, { 'aria-label': 'Trade', style: 'max-width:220px' });
+    sel.addEventListener('change', () => { trade = sel.value; draw(); });
+    return names.length > 1 ? h('div', { style: 'margin-bottom:10px;display:flex;gap:8px;align-items:center' }, h('span', { class: 'muted small' }, 'Trade'), sel) : null;
+  };
   const draw = () => mount(view, 
     pageHead('Labour vendors', 'Labour contractors, shared by every project. A new vendor stays Incomplete until Accounts fills its tax and Tally details.',
       data.can.add ? h('button', { class: 'btn primary', onclick: () => vendorDialog(null) }, icon('plus', 16), 'Add a vendor') : null),
+    tradePick(),
     listTable({
       columns: [
         { key: 'code', label: 'Code' },
@@ -25,8 +35,9 @@ async function vendorsPage() {
         { key: 'pan', label: 'PAN', render: (v) => v.pan || h('span', { class: 'muted' }, 'Not set') },
         { key: 'status', label: 'Status', render: (v) => [statusBadge(v), v.status === 'incomplete' && v.missing.length ? h('div', { class: 'muted small' }, 'Needs: ' + v.missing.join(', ')) : null], csv: (v) => v.status_name },
       ],
-      rows: data.vendors, searchKeys: ['code', 'name', 'contact_person', 'mobile', 'pan'], csvName: 'labour-vendors',
-      filters: [{ key: 'status', label: 'All statuses', options: data.statuses }],
+      rows: data.vendors.filter((v) => !trade || v.trade_names.includes(trade)), searchKeys: ['code', 'name', 'contact_person', 'mobile', 'pan'], csvName: 'labour-vendors', filterKey: 'labour-vendors',
+      filters: [{ key: 'status', label: 'All statuses', options: data.statuses },
+        { key: '_gst', label: 'GST: any', options: [['GST registered', 'GST registered'], ['Not registered', 'Not GST registered']] }],
       onRow: (v) => vendorDialog(v), empty: 'No labour vendors yet.',
     }));
 
@@ -101,7 +112,7 @@ async function vendorsPage() {
         if (acc.bank) Object.assign(out, { bank_account_name: acc.bank.name.value, bank_account_no: acc.bank.no.value, bank_ifsc: acc.bank.ifsc.value, bank_name: acc.bank.bank.value });
       }
       v ? await PUT('/labour/vendors/' + v.id, out) : await POST('/labour/vendors', out);
-      data = await GET('/labour/vendors'); m.close(); draw();
+      data = await GET('/labour/vendors'); tag(); m.close(); draw();
     }, 'Saved');
   }
   draw();

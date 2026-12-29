@@ -98,7 +98,8 @@ class Revise(Case):
         rv.submit(self.as_("pm"), self.wo)
         d = wo.get_work_order(self.as_("se1"), self.wo)
         self.assertEqual((d["pending_revision"], [r["reason"] for r in d["revisions"]]), (None, [None]))
-        self.assertNotIn("400", str(d))
+        self.assertNotIn("400.0", str(d))                         # the new rate ("400" alone can turn up inside a random id)
+        self.assertNotIn("Rate up to 400", str(d))
         for who in ("out", "se2"):
             with self.assertRaises((Forbidden, NotFound), msg=who):
                 rv.approve(self.as_(who), self.wo)

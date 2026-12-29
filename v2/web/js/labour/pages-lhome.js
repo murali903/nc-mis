@@ -8,8 +8,12 @@ import { L } from './state.js';
 
 export const homeRoutes = [['/labour/home', home]];
 
-const stat = (label, value, sub, href, alert) => h(href ? 'a' : 'div', { class: 'stat' + (alert ? ' alert' : ''), href: href || null },
+// href: an address to open, or a function to run (for a card that points at something lower on the same page)
+const stat = (label, value, sub, href, alert) => h(typeof href === 'string' ? 'a' : 'div', { class: 'stat' + (alert ? ' alert' : ''), href: typeof href === 'string' ? href : null,
+  style: typeof href === 'function' ? 'cursor:pointer' : null, onclick: typeof href === 'function' ? href : null },
   h('div', { class: 'label' }, label), h('div', { class: 'value' }, value), sub ? h('div', { class: 'sub' }, sub) : null);
+const jump = (id) => () => { const t = document.getElementById(id); if (t) t.scrollIntoView({ behavior: 'smooth' }); };
+const named = (id, card) => { if (card) card.id = id; return card; };
 const table = (head, rows) => h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', null, h('tr', null, head.map((x) => h('th', { class: x[1] || '' }, x[0])))), h('tbody', null, rows)));
 const go = (href) => ({ style: 'cursor:pointer', onclick: () => { location.hash = href; } });
 const DLR_TONE = { approved: 'success', awaiting: 'warn', no_work: 'neutral', not_entered: 'danger', partly: 'warn' };
@@ -28,11 +32,13 @@ function missingCard(list) {
 }
 
 function partner(p, waiting) {
+  const late = p.unpaid.buckets.slice(2).reduce((n, b) => n + b.count, 0);
+  const old = late ? { count: late } : null;
   return [h('div', { class: 'stats' },
     stat('Waiting for your approval', waiting.length, waiting.length ? 'Listed below' : 'Nothing waiting', null, waiting.length > 0),
     stat('This week\'s labour payments', inr(p.week_total), p.week_payments.length + (p.week_payments.length === 1 ? ' project' : ' projects'), '#/labour/payments'),
     stat('Advance outstanding', inr(p.advance_outstanding), 'Paid and not yet recovered in bills', '#/labour/payments'),
-    stat('Approved, not yet paid', inr(p.payables_total), 'With Accounts', '#/labour/payables'),
+    stat('Approved, not yet paid', inr(p.payables_total), old ? old.count + (old.count === 1 ? ' item' : ' items') + ' waiting more than 15 days' : 'With Accounts', jump('lh-unpaid'), !!old),
     stat('Projects with a missing DLR', p.missing_dlr.length, null, '#/labour/dlr', p.missing_dlr.length > 0)),
   waitingCard(waiting, 'Waiting for your approval'),
   section('This week\'s payment per project', p.week_payments.length ? table([['Project'], ['List'], ['Period'], ['Status'], ['To pay', 'num']],
@@ -42,6 +48,17 @@ function partner(p, waiting) {
   p.vendor_approvals.length ? section('Vendors waiting for your approval (' + p.vendor_approvals.length + ')', table([['Vendor'], ['Type'], ['Number'], ['Project'], ['Amount', 'num']],
     p.vendor_approvals.map((g) => g.items.map((i, n) => h('tr', null, h('td', null, n ? '' : [h('strong', null, g.vendor), g.total ? h('div', { class: 'muted small' }, 'Total ' + inr(g.total)) : null]),
       h('td', null, i.kind), h('td', null, h('a', { href: i.href }, i.number)), h('td', null, i.project_code), h('td', { class: 'num' }, i.amount == null ? '' : inr(i.amount))))))) : null,
+  named('lh-unpaid', section('Approved and not yet paid', p.unpaid.count ? [
+    h('div', { class: 'stats' }, p.unpaid.buckets.map((b, n) => stat(b.label, inr(b.amount), b.count + (b.count === 1 ? ' item' : ' items'), null, n >= 2 && b.count > 0))),
+    h('p', { class: 'muted' }, 'Waiting longest:'),
+    table([['Reference'], ['Vendor'], ['Work order'], ['Waiting', 'num'], ['To pay', 'num']],
+      p.unpaid.oldest.map((x) => h('tr', go(x.href), h('td', null, h('strong', null, x.reference), h('div', { class: 'muted small' }, x.type_name + (x.part_paid ? ' · part paid' : ''))), h('td', null, x.vendor),
+        h('td', null, x.wo_number), h('td', { class: 'num' }, x.age_days === 0 ? 'Today' : x.age_days + (x.age_days === 1 ? ' day' : ' days')), h('td', { class: 'num' }, inr(x.amount))))),
+    h('p', { style: 'margin-top:10px' }, h('a', { href: '#/labour/payables' }, 'Open the full payables queue'))]
+    : h('p', { class: 'muted' }, 'Everything approved has been paid.'))),
+  p.cancelled.length ? section('Payments cancelled in the last 30 days (' + p.cancelled.length + ')', table([['Reference'], ['Vendor'], ['Not paid', 'num'], ['Reason'], ['Cancelled by']],
+    p.cancelled.map((x) => h('tr', go(x.href), h('td', null, h('strong', null, x.reference), h('div', { class: 'muted small' }, x.wo_number)), h('td', null, x.vendor), h('td', { class: 'num' }, inr(x.amount)),
+      h('td', null, x.cancel_reason || ''), h('td', null, (x.cancelled_by_name || ''), h('div', { class: 'muted small' }, fdatetime(x.cancelled_at))))))) : null,
   p.advances.length ? section('Advance outstanding per project', table([['Project'], ['Outstanding', 'num']],
     p.advances.map((a) => h('tr', null, h('td', null, h('strong', null, a.project_code), h('div', { class: 'muted small' }, a.project_name)), h('td', { class: 'num' }, inr(a.advance_outstanding)))))) : null,
   missingCard(p.missing_dlr)];
@@ -49,16 +66,19 @@ function partner(p, waiting) {
 
 function site(s, waiting) {
   const pending = s.dlr_today.reduce((n, d) => n + d.engineers_pending, 0);
+  const todo = s.dlr_today.filter((d) => d.engineers_pending > 0);
   return [h('div', { class: 'stats' },
     stat('Waiting on you', waiting.length, waiting.length ? 'Listed below' : null, null, waiting.length > 0),
     stat('Returned to correct', s.returned.length, null, null, s.returned.length > 0),
-    stat('Engineers yet to enter today', pending, null, '#/labour/board', pending > 0),
+    // one project with someone still to enter: straight to its board for today (who is pending, remind, fill on behalf). Several: the table just below names each.
+    stat('Engineers yet to enter today', pending, pending ? todo.map((d) => d.project_code + ': ' + d.pending_names.join(', ')).join(' · ') : 'Everyone has entered',
+      todo.length === 1 ? '#/labour/board/' + todo[0].site_id + '/' + todo[0].day : (todo.length ? jump('lh-today') : null), pending > 0),
     stat('Work orders to watch', s.watch.length, 'Expiring, or nearly fully billed', '#/labour/work-orders', s.watch.length > 0)),
-  section('Today\'s daily labour report', s.dlr_today.length ? table([['Project'], ['Status'], ['Entered', 'num'], ['Still to enter']],
-    s.dlr_today.map((d) => h('tr', go('#/labour/dlr/' + d.site_id + '/' + d.day), h('td', null, h('strong', null, d.project_code), h('div', { class: 'muted small' }, d.project_name)),
+  named('lh-today', section('Today\'s daily labour report', s.dlr_today.length ? table([['Project'], ['Status'], ['Entered', 'num'], ['Still to enter']],
+    s.dlr_today.map((d) => h('tr', go(d.engineers_pending ? '#/labour/board/' + d.site_id + '/' + d.day : '#/labour/dlr/' + d.site_id + '/' + d.day), h('td', null, h('strong', null, d.project_code), h('div', { class: 'muted small' }, d.project_name)),
       h('td', null, h('span', { class: 'badge ' + (DLR_TONE[d.shown_status] || 'neutral') }, d.status_name)), h('td', { class: 'num' }, d.engineers_done + ' of ' + (d.engineers_done + d.engineers_pending)),
       h('td', null, d.pending_names.join(', ') || h('span', { class: 'muted' }, 'Everyone has entered')))))
-    : h('p', { class: 'muted' }, 'No active work order on your projects yet.')),
+    : h('p', { class: 'muted' }, 'No active work order on your projects yet.'))),
   waitingCard(waiting, 'Waiting on you'),
   s.returned.length ? section('Returned to correct (' + s.returned.length + ')', table([['Type'], ['Number'], ['What to change']],
     s.returned.map((r) => h('tr', go(r.href), h('td', null, r.kind), h('td', null, h('strong', null, r.number)), h('td', null, r.remarks))))) : null,

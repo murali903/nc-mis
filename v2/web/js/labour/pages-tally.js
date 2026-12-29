@@ -2,6 +2,9 @@
 // (upload, preview, confirm, payments needing review, the register of payments and the import log).
 import { h, mount, GET, POST, api, run, toast, icon, inr, fdate, fdatetime, modal, field, select, section, pageHead, empty, listTable, askRemarks, forgetCache, session } from '../lib.js';
 
+// the values of one column, for a filter's choices
+const uniq = (rows, key) => [...new Set(rows.map((r) => r[key]).filter((v) => v != null && v !== ''))].sort().map((c) => [c, c]);
+
 export const tallyRoutes = [['/labour/payables', queue], ['/labour/tally', imports]];
 
 const today = () => new Date(Date.now() + 19800000).toISOString().slice(0, 10);
@@ -21,6 +24,7 @@ const stat = (label, value, sub, href, alert) => h(href ? 'a' : 'div', { class: 
 async function queue() {
   const view = h('div');
   const draw = (d) => {
+    d.rows.forEach((r) => { r._age = r.age_days == null || r.age_days <= 7 ? 'Up to 7 days' : (r.age_days <= 15 ? '8 to 15 days' : (r.age_days <= 30 ? '16 to 30 days' : 'More than 30 days')); });
     const bank = (r) => (r.bank_account_no ? [h('div', null, r.bank_account_name || ''), h('div', { class: 'muted small' }, r.bank_account_no + ' · ' + (r.bank_ifsc || '') + (r.bank_name ? ' · ' + r.bank_name : ''))]
       : h('span', { class: 'muted' }, 'Bank details not set'));
     const cols = [{ key: 'reference', label: 'MIS reference', render: (r) => [h('strong', null, r.reference), h('div', { class: 'muted small' }, r.type_name + (r.part_paid ? ' · part paid' : ''))] },
@@ -41,8 +45,10 @@ async function queue() {
       section('Approved, to be paid', d.rows.length ? [
         d.can.import ? h('p', { class: 'muted' }, 'Pay from Tally as usual. Then use "Export for Tally import": the file has the ledger name, amount, project code and MIS reference filled in. Add the payment date and voucher number and upload it back.') : null,
         listTable({ columns: cols, rows: d.rows, searchKeys: ['reference', 'vendor', 'project_code', 'wo_number'], csvName: 'labour-payables', initialSort: 'age_days', onRow: (r) => { location.hash = r.href; },
-          filters: [{ key: 'project_code', label: 'All projects', options: [...new Set(d.rows.map((r) => r.project_code))].map((c) => [c, c]) },
-            { key: 'type_name', label: 'All types', options: [...new Set(d.rows.map((r) => r.type_name))].map((c) => [c, c]) }] })]
+          filterKey: 'labour-payables',
+          filters: [{ key: 'project_code', label: 'All projects', options: uniq(d.rows, 'project_code') }, { key: 'type_name', label: 'All types', options: uniq(d.rows, 'type_name') },
+            { key: 'vendor', label: 'All vendors', options: uniq(d.rows, 'vendor') },
+            { key: '_age', label: 'Waiting any time', options: ['Up to 7 days', '8 to 15 days', '16 to 30 days', 'More than 30 days'].filter((x) => d.rows.some((r) => r._age === x)).map((x) => [x, x]) }] })]
         : empty('Nothing is waiting to be paid', 'Weekly payments, advances, RA bills and SD releases appear here once they have their final approval.')));
   };
   draw(await GET('/labour/payables'));
@@ -118,8 +124,9 @@ async function imports() {
         listTable({ columns: payCols(true), rows: d.review, searchKeys: ['vendor', 'voucher_no', 'mis_reference'] })) : null,
       section('Payments', d.payments.length ? listTable({ columns: payCols(false), rows: d.payments, searchKeys: ['vendor', 'voucher_no', 'mis_reference', 'bank_reference'], csvName: 'labour-payments',
         onRow: (p) => paymentDialog(p, d, refresh),
-        filters: [{ key: 'status_name', label: 'All statuses', options: [...new Set(d.payments.map((p) => p.status_name))].map((c) => [c, c]) },
-          { key: 'source_name', label: 'All sources', options: [...new Set(d.payments.map((p) => p.source_name))].map((c) => [c, c]) }] })
+        filterKey: 'labour-tally-payments', dateKey: 'pay_date', dateLabel: 'Paid in',
+        filters: [{ key: 'status_name', label: 'All statuses', options: uniq(d.payments, 'status_name') }, { key: 'source_name', label: 'All sources', options: uniq(d.payments, 'source_name') },
+          { key: 'project_code', label: 'All projects', options: uniq(d.payments, 'project_code') }, { key: 'vendor', label: 'All vendors', options: uniq(d.payments, 'vendor') }] })
         : empty('No payments recorded yet', 'Payments appear here from an import, from "Key one payment", and from the Record payment buttons.')),
       section('Import log', d.imports.length ? listTable({ columns: logCols, rows: d.imports, searchKeys: ['filename', 'imported_by_name'], onRow: (r) => ignoredDialog(r) })
         : h('p', { class: 'muted' }, 'No import yet.')));

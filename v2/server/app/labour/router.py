@@ -189,6 +189,10 @@ def register(app: FastAPI, app_read, app_write) -> None:
             raise NotFound("Unknown action")
         return write(request, lambda ctx: act(ctx, wo_id, data))
 
+    @app.get(PREFIX + "/work-orders/{wo_id}/money")
+    def labour_work_order_money(wo_id: str, request: Request):
+        return read(request, lambda ctx: tally.work_order_money(ctx, wo_id))
+
     @app.get(PREFIX + "/work-orders/{wo_id}/weekly")
     def labour_work_order_weekly(wo_id: str, request: Request):
         return read(request, lambda ctx: weekly.statement(ctx, wo_id))
@@ -359,8 +363,10 @@ def register(app: FastAPI, app_read, app_write) -> None:
 
     @app.post(PREFIX + "/advances/{advance_id}/{action}")
     def labour_advance_action(advance_id: str, action: str, request: Request, data: dict = Body(default={})):
-        if action not in ("approve", "reject", "paid"):
+        if action not in ("approve", "reject", "paid", "cancel"):
             raise NotFound("Unknown action")
+        if action == "cancel":
+            return write(request, lambda ctx: payments.cancel_advance(ctx, advance_id, data.get("remarks")))
         if action == "paid":
             return write(request, lambda ctx: payments.mark_paid(ctx, advance_id, data))
         return write(request, lambda ctx: payments.decide_advance(ctx, advance_id, action == "approve", data.get("remarks")))

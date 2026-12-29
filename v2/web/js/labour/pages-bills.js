@@ -3,6 +3,9 @@
 import { h, mount, GET, POST, PUT, DEL, api, run, toast, icon, inr, num, fdate, fdatetime, modal, field, select, section, pageHead, kv, empty, listTable, askRemarks, confirmBox, session } from '../lib.js';
 import { L } from './state.js';
 
+// the values of one column, for a filter's choices
+const uniq = (rows, key) => [...new Set(rows.map((r) => r[key]).filter((v) => v != null && v !== ''))].sort().map((c) => [c, c]);
+
 export const billRoutes = [['/labour/bills', home], ['/labour/bills/:id', one]];
 
 const TONE = { draft: 'neutral', submitted: 'warn', certified: 'warn', approved: 'success' };
@@ -24,6 +27,25 @@ async function openFile(path, name) {
   const url = URL.createObjectURL(await fetchBlob(path));
   const a = h('a', name ? { href: url, download: name } : { href: url, target: '_blank', rel: 'noopener' }); document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+// One SD release in full: what was asked and why, and the security deposit position of its work order.
+async function releaseDialog(r, d, done) {
+  let pos = null;
+  try { pos = await GET('/labour/work-orders/' + r.wo_id + '/bills'); } catch (e) { /* the request alone is shown */ }
+  const row = (k, v) => (v == null || v === '' ? null : h('tr', null, h('td', { class: 'muted', style: 'width:42%' }, k), h('td', null, v)));
+  const box = modal({ title: r.reference + ' · ' + inr(r.amount) + ' to ' + r.vendor, wide: true, body: h('div', null,
+    h('table', { class: 'table' }, h('tbody', null, row('Status', h('span', { class: 'badge ' + REL_TONE[r.status] }, r.status_name)), row('Work order', r.wo_number), row('Reason', r.reason),
+      row('Asked by', (r.requested_by_name || '') + (r.requested_at ? ', ' + fdatetime(r.requested_at) : '')), row('Decided by', r.decided_by_name ? r.decided_by_name + ', ' + fdatetime(r.decided_at) : null),
+      row('Decision remarks', r.decision_remarks), row('Paid', r.status === 'paid' ? inr(r.paid_amount) + ' on ' + fdate(r.pay_date) + ' · ' + r.pay_ref : null))),
+    pos ? [h('h3', { style: 'margin:14px 0 6px' }, 'Security deposit on ' + r.wo_number),
+      h('table', { class: 'table' }, h('tbody', null, row('Held from bills', inr(pos.sd_held)), row('Released so far', inr(pos.sd_released)), row('Still held', inr(pos.sd_outstanding)),
+        row('Bills on this work order', String(pos.bills.length))))] : null),
+    actions: [h('a', { class: 'btn', href: woHref(r.wo_id), onclick: () => box.close() }, 'Open the work order'),
+      d.can.final && r.status === 'requested' ? h('button', { class: 'btn', onclick: async () => { const why = await askRemarks({ title: 'Reject ' + r.reference + '?', label: 'Why', confirm: 'Reject', danger: true });
+        if (why) run(null, async () => { await POST('/labour/sd-releases/' + r.id + '/reject', { remarks: why }); box.close(); await done(); }, 'Rejected'); } }, 'Reject') : null,
+      d.can.final && r.status === 'requested' ? h('button', { class: 'btn primary', onclick: (e) => run(e.currentTarget, async () => { await POST('/labour/sd-releases/' + r.id + '/approve', {}); box.close(); await done(); }, 'Approved') }, 'Approve') : null,
+      h('button', { class: 'btn', onclick: () => box.close() }, 'Close')] });
 }
 
 // The attendance behind the daily-wage and overtime lines: which approved daily labour reports, which dates, how many workers.
@@ -75,15 +97,18 @@ async function home() {
     const payRel = (r) => (d.can.mark_paid ? h('button', { class: 'btn sm primary', onclick: (e) => { e.stopPropagation(); paidDialog('SD release ' + r.reference, r.amount, false, (body) => POST('/labour/sd-releases/' + r.id + '/paid', body), refresh); } }, 'Mark paid') : '');
     const newBill = d.work_orders.length ? h('button', { class: 'btn primary', onclick: () => newBillDialog(d.work_orders) }, icon('plus', 16), 'New bill') : null;
     mount(view, pageHead('RA bills', 'Running account bills of labour vendors, and the security deposit held from them.', newBill),
-      relWait.length ? section('SD releases waiting for approval (' + relWait.length + ')', listTable({ columns: relCols(decide), rows: relWait, searchKeys: ['reference', 'vendor'] })) : null,
+      relWait.length ? section('SD releases waiting for approval (' + relWait.length + ')', listTable({ columns: relCols(decide), rows: relWait, searchKeys: ['reference', 'vendor'], onRow: (r) => releaseDialog(r, d, refresh) })) : null,
       toPay.length ? section('Approved bills to be paid (' + toPay.length + ')', h('p', { class: 'muted' }, 'Still to pay: ' + inr(toPay.reduce((s, b) => s + b.net_payable - b.paid_amount, 0)) + '.'),
         listTable({ columns: billCols, rows: toPay, searchKeys: ['number', 'vendor'], onRow: (b) => { location.hash = billHref(b.id); }, csvName: 'labour-bills-to-pay' })) : null,
-      relPay.length ? section('SD releases to be paid (' + relPay.length + ')', listTable({ columns: relCols(payRel), rows: relPay, searchKeys: ['reference', 'vendor'] })) : null,
-      section('All bills', d.bills.length ? listTable({ columns: billCols, rows: d.bills, searchKeys: ['number', 'vendor', 'project_code'], onRow: (b) => { location.hash = billHref(b.id); }, csvName: 'labour-bills',
-        filters: [{ key: 'project_code', label: 'All projects', options: [...new Set(d.bills.map((b) => b.project_code))].map((c) => [c, c]) },
-          { key: 'status_name', label: 'All statuses', options: [...new Set(d.bills.map((b) => b.status_name))].map((c) => [c, c]) }] })
+      relPay.length ? section('SD releases to be paid (' + relPay.length + ')', listTable({ columns: relCols(payRel), rows: relPay, searchKeys: ['reference', 'vendor'], onRow: (r) => releaseDialog(r, d, refresh) })) : null,
+      section('All bills', d.bills.length ? listTable({ columns: billCols, rows: d.bills, searchKeys: ['number', 'vendor', 'project_code'], onRow: (b) => { location.hash = billHref(b.id); }, csvName: 'labour-bills', filterKey: 'labour-bills', dateKey: 'period_to', dateLabel: 'Period ending in',
+        filters: [{ key: 'project_code', label: 'All projects', options: uniq(d.bills, 'project_code') }, { key: 'vendor', label: 'All vendors', options: uniq(d.bills, 'vendor') },
+          { key: 'wo_number', label: 'All work orders', options: uniq(d.bills, 'wo_number') }, { key: 'status_name', label: 'All statuses', options: uniq(d.bills, 'status_name') },
+          { key: 'pay_status_name', label: 'Any payment', options: uniq(d.bills, 'pay_status_name') }] })
         : empty('No bills yet', d.work_orders.length ? 'Start the first bill of a work order with New bill.' : 'The QS or project manager prepares a bill on an active work order.')),
-      d.sd_releases.length ? section('All SD releases', listTable({ columns: relCols(null), rows: d.sd_releases, searchKeys: ['reference', 'vendor'], onRow: (r) => { location.hash = woHref(r.wo_id); } })) : null);
+      d.sd_releases.length ? section('All SD releases', listTable({ columns: relCols(null), rows: d.sd_releases, searchKeys: ['reference', 'vendor', 'wo_number'], onRow: (r) => releaseDialog(r, d, refresh), filterKey: 'labour-sdr',
+        filters: [{ key: 'vendor', label: 'All vendors', options: uniq(d.sd_releases, 'vendor') }, { key: 'wo_number', label: 'All work orders', options: uniq(d.sd_releases, 'wo_number') },
+          { key: 'status_name', label: 'All statuses', options: uniq(d.sd_releases, 'status_name') }] })) : null);
   };
   const refresh = async () => draw(await GET('/labour/bills'));
   await refresh();
@@ -131,7 +156,7 @@ async function one({ id }) {
       const q = qty(l), note = h('input', { value: l.note || '', maxlength: 300, placeholder: l.typed ? 'Remark' : 'Why less than the reports', style: 'min-width:140px', disabled: !edit });
       inputs.push({ id: l.id, q, note });
       return h('tr', null, h('td', null, h('strong', null, l.description), l.typed ? null : h('div', { class: 'muted small' }, 'From approved daily labour reports: ' + num(l.quantity_available) + ' ' + l.unit + ' not yet billed'),
-        !l.typed && b.backup && b.backup.rows.length ? h('div', { class: 'small' }, h('a', { href: '#', onclick: (e) => { e.preventDefault(); const t = document.getElementById('bill-backup'); if (t) t.scrollIntoView({ behavior: 'smooth' }); } }, 'See the attendance behind this')) : null,
+        !l.typed && l.quantity_available > 0 && b.backup && b.backup.rows.length ? h('div', { class: 'small' }, h('a', { href: '#', onclick: (e) => { e.preventDefault(); const t = document.getElementById('bill-backup'); if (t) t.scrollIntoView({ behavior: 'smooth' }); } }, 'See the attendance behind this')) : null,
         edit ? h('div', { style: 'margin-top:4px' }, note) : (l.note ? h('div', { class: 'muted small' }, l.note) : null)),
       h('td', null, l.unit), h('td', { class: 'num' }, l.wo_quantity == null ? '' : num(l.wo_quantity)), h('td', { class: 'num' }, inr(l.rate)), h('td', { class: 'num' }, num(l.previous_quantity)),
       h('td', { class: 'num' }, edit ? q : h('strong', null, num(l.quantity))), h('td', { class: 'num' }, num(l.cumulative_quantity)), h('td', { class: 'num' }, l.balance_quantity == null ? '' : num(l.balance_quantity)),
@@ -226,7 +251,7 @@ async function one({ id }) {
         h('td', null, h('strong', null, s.title), ' V' + s.version, s.current ? h('span', { class: 'badge success', style: 'margin-left:8px' }, 'Current') : null), h('td', null, s.filename),
         h('td', null, (s.uploaded_by_name || '') + ', ' + fdatetime(s.uploaded_at)),
         h('td', null, h('button', { class: 'btn sm', onclick: (e) => run(e.currentTarget, () => openFile('/api/labour/bill-sheets/' + s.id + '/file', s.filename)) }, icon('download', 14), 'Download')))))))
-        : h('p', { class: 'muted' }, 'No sheet attached yet. A bill cannot be submitted without at least one.'),
+        : h('p', { class: 'muted' }, (b.dlr_only ? 'No sheet attached. This bill is made from the daily labour reports, so none is needed; the attendance behind it is listed above.' : 'No sheet attached yet. A bill cannot be submitted without at least one.')),
         edit ? h('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px' }, sheetTitle, file, upload) : null,
         edit ? h('p', { class: 'muted small', style: 'margin-top:6px' }, 'Excel, CSV or PDF, up to 4 MB. A sheet is never replaced: attaching under the same name makes the next version.') : null),
       section('History', h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('tbody', null, b.history.map((x) => h('tr', null, h('td', null, x.action), h('td', null, x.actor), h('td', null, fdatetime(x.at)), h('td', null, x.remarks || ''))))))));

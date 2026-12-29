@@ -372,7 +372,8 @@ def _row_out(ctx: Ctx, pl: dict, r: dict, today: dt.date) -> dict:
         from . import weekly
         return weekly.row_out(ctx, pl, r, f)
     ex = exposure(ctx, r["wo_id"], pl["id"] if pl["status"] != pr.APPROVED else None)
-    adv = db.row(ctx.conn, "SELECT status, paid_amount, pay_date, pay_ref FROM lb_advances WHERE id=?", (r["advance_id"],)) if r["advance_id"] else None
+    adv = db.row(ctx.conn, "SELECT status, amount, paid_amount, pay_date, pay_ref, cancelled_by, cancelled_at, cancel_reason FROM lb_advances WHERE id=?", (r["advance_id"],)) if r["advance_id"] else None
+    gone = bool(adv and adv["cancelled_at"])
     since = ex["last_bill"] or f["start_date"]                    # from the last approved RA bill, or the start of the work order if there is none yet
     weeks = pr.weeks_since(dt.date.fromisoformat(since) if since else None, today)
     pct = pr.paid_pct(ex["paid"], f["value"])
@@ -382,13 +383,46 @@ def _row_out(ctx: Ctx, pl: dict, r: dict, today: dt.date) -> dict:
             "payable": float(pr.payable(r["actual_amount"], r["hold"])), "payment_ref": r["payment_ref"],
             "advance_outstanding": float(ex["outstanding"]), "committed": float(ex["committed"]), "paid_to_date": float(ex["paid"]), "wo_value": float(f["value"]), "paid_pct": pct,
             "paid_warning": pct is not None and pct > pr.PAID_WARNING_PCT, "weeks_since_bill": weeks, "bill_warning": weeks is not None and weeks > pr.BILL_WARNING_WEEKS,
-            "pay_status": adv["status"] if adv else None, "pay_status_name": pr.ADVANCE_STATUS_NAMES[adv["status"]] if adv else ("On hold" if r["hold"] else None),
+            "advance_id": r["advance_id"], "cancelled": gone, "cancel_reason": adv["cancel_reason"] if gone else None, "cancelled_by_name": _name(ctx, adv["cancelled_by"]) if gone else None,
+            "cancelled_at": adv["cancelled_at"] if gone else None,
+            "can_cancel": bool(adv and not gone and (adv["status"] == pr.ADV_APPROVED or (adv["status"] == pr.PAID and _d(adv["paid_amount"]) < _d(adv["amount"])))),
+            "pay_status": ("cancelled" if gone and adv["status"] == pr.REJECTED else adv["status"]) if adv else None,
+            "pay_status_name": (("Cancelled" if adv["status"] == pr.REJECTED else "Paid in part, balance cancelled") if gone else pr.ADVANCE_STATUS_NAMES[adv["status"]]) if adv else ("On hold" if r["hold"] else None),
             "paid_amount": float(adv["paid_amount"]) if adv and adv["paid_amount"] is not None else None, "pay_date": adv["pay_date"] if adv else None, "pay_ref": adv["pay_ref"] if adv else None}
+
+
+def _progress(ctx: Ctx, pl: dict) -> dict:
+    """How far an approved list has been paid: rows to pay, rows paid, rows cancelled, and the amounts."""
+    out = {"pay_rows": 0, "pay_rows_paid": 0, "pay_rows_cancelled": 0, "paid_total": 0.0, "unpaid_total": 0.0, "pay_state": None}
+    if pl["status"] != pr.APPROVED:
+        return out
+    for r in db.rows(ctx.conn, "SELECT * FROM lb_payment_rows WHERE list_id=?", (pl["id"],)):
+        if r["bill_id"]:
+            b = db.row(ctx.conn, "SELECT status, net_payable, paid_amount FROM lb_bills WHERE id=?", (r["bill_id"],))
+            if not b or b["status"] != "approved" or _d(b["net_payable"]) <= 0:
+                continue                                          # held, or nothing to pay on it
+            due, paid, cancelled = _d(b["net_payable"]), _d(b["paid_amount"]), False
+        else:
+            ad = db.row(ctx.conn, "SELECT status, amount, paid_amount, cancelled_at FROM lb_advances WHERE id=?", (r["advance_id"],)) if r["advance_id"] else None
+            if not ad:
+                continue
+            due, paid, cancelled = _d(ad["amount"]), (_d(ad["paid_amount"]) if ad["status"] == pr.PAID else ZERO), bool(ad["cancelled_at"])
+        out["pay_rows"] += 1
+        out["paid_total"] += float(paid)
+        if cancelled:
+            out["pay_rows_cancelled"] += 1
+        elif paid >= due:
+            out["pay_rows_paid"] += 1
+        else:
+            out["unpaid_total"] += float(due - paid)
+    done = out["pay_rows_paid"] + out["pay_rows_cancelled"]
+    out["pay_state"] = "none" if not out["pay_rows"] else ("full" if done == out["pay_rows"] else ("part" if done or out["paid_total"] else "unpaid"))
+    return out
 
 
 def _summary(ctx: Ctx, pl: dict, sites: dict) -> dict:
     rows = db.rows(ctx.conn, "SELECT actual_amount, hold FROM lb_payment_rows WHERE list_id=?", (pl["id"],))
-    return {"id": pl["id"], "number": pl["number"], "site_id": pl["site_id"], "project_code": sites[pl["site_id"]]["code"], "project_name": sites[pl["site_id"]]["name"],
+    return {**_progress(ctx, pl), "id": pl["id"], "number": pl["number"], "site_id": pl["site_id"], "project_code": sites[pl["site_id"]]["code"], "project_name": sites[pl["site_id"]]["name"],
             "period_from": pl["period_from"], "period_to": pl["period_to"], "status": pl["status"], "status_name": pr.STATUS_NAMES[pl["status"]], "rows": len(rows),
             "list_total": float(sum(pr.payable(r["actual_amount"], r["hold"]) for r in rows)), "created_by_name": _name(ctx, pl["created_by"]), "created_at": pl["created_at"],
             "pm_approved_by_name": _name(ctx, pl["pm_approved_by"]), "pm_approved_at": pl["pm_approved_at"], "approved_by_name": _name(ctx, pl["approved_by"]), "approved_at": pl["approved_at"]}
@@ -406,7 +440,8 @@ def list_lists(ctx: Ctx) -> dict:
                 for s in sorted(sites.values(), key=lambda x: x["code"]) if s["id"] in busy and ok(s["id"])]
     advances = [x for x in (_advance_out(ctx, r) for r in db.rows(ctx.conn, "SELECT * FROM lb_advances WHERE company_id=? ORDER BY requested_at DESC", (ctx.company_id,)) if ok(r["site_id"]))]
     return {"lists": lists, "projects": projects, "advances": advances,
-            "can": {"final": a.can(scope.PAY_FINAL), "mark_paid": a.can(scope.PAY_MARK_PAID), "request_advance": a.can(scope.ADVANCE_REQUEST)}}
+            "can": {"final": a.can(scope.PAY_FINAL), "mark_paid": a.can(scope.PAY_MARK_PAID), "request_advance": a.can(scope.ADVANCE_REQUEST),
+                    "cancel": a.can(scope.PAY_MARK_PAID) or a.can(scope.PAY_FINAL)}}
 
 
 def get_list(ctx: Ctx, list_id) -> dict:
@@ -426,7 +461,8 @@ def get_list(ctx: Ctx, list_id) -> dict:
     prep, final = a.can(scope.PAY_PREPARE, pl["site_id"]), a.can(scope.PAY_FINAL, pl["site_id"])
     out["can"] = {"edit": pr.can_edit_rows(pl["status"], prep, final), "regenerate": pl["status"] == pr.DRAFT and prep, "discard": pl["status"] == pr.DRAFT and prep,
                   "pm_approve": pl["status"] == pr.DRAFT and a.can(scope.PAY_PM_APPROVE, pl["site_id"]), "final_approve": pl["status"] == pr.PM_APPROVED and final,
-                  "return": pl["status"] == pr.PM_APPROVED and final, "mark_paid": pl["status"] == pr.APPROVED and a.can(scope.PAY_MARK_PAID), "documents": pl["status"] == pr.APPROVED}
+                  "return": pl["status"] == pr.PM_APPROVED and final, "mark_paid": pl["status"] == pr.APPROVED and a.can(scope.PAY_MARK_PAID), "documents": pl["status"] == pr.APPROVED,
+                  "cancel": pl["status"] == pr.APPROVED and (a.can(scope.PAY_MARK_PAID) or final)}
     out["history"] = [{"at": r["at"], "actor": _name(ctx, r["actor_id"]) or "System", "action": r["action"], "remarks": r["remarks"]}
                       for r in db.rows(ctx.conn, "SELECT at, actor_id, action, remarks FROM timeline WHERE entity_type='lb_payment_list' AND entity_id=? ORDER BY id", (pl["id"],))]
     return out
@@ -438,10 +474,13 @@ def _advance_out(ctx: Ctx, r: dict) -> dict:
     paid = _d(r["paid_amount"]) if r["status"] == pr.PAID else ZERO
     return {"id": r["id"], "kind": r["kind"], "kind_name": pr.KIND_NAMES[r["kind"]], "reference": r["reference"], "list_id": r["list_id"], "wo_id": r["wo_id"], "number": f["number"],
             "site_id": r["site_id"], "vendor_id": r["vendor_id"], "vendor": f["vendor"], "reason": r["reason"], "needed_by": r["needed_by"], "amount": float(r["amount"]),
-            "status": r["status"], "status_name": pr.ADVANCE_STATUS_NAMES[r["status"]], "requested_by_name": _name(ctx, r["requested_by"]), "requested_at": r["requested_at"],
+            "status": r["status"],
+            "status_name": ("Cancelled" if r["status"] == pr.REJECTED else "Paid in part, balance cancelled") if r["cancelled_at"] else pr.ADVANCE_STATUS_NAMES[r["status"]], "requested_by_name": _name(ctx, r["requested_by"]), "requested_at": r["requested_at"],
             "decided_by_name": _name(ctx, r["decided_by"]), "decided_at": r["decided_at"], "decision_remarks": r["decision_remarks"],
             "paid_amount": float(r["paid_amount"]) if r["paid_amount"] is not None else None, "pay_date": r["pay_date"], "pay_ref": r["pay_ref"],
-            "recovered_amount": float(r["recovered_amount"]), "advance_outstanding": float(paid - _d(r["recovered_amount"]))}
+            "recovered_amount": float(r["recovered_amount"]), "advance_outstanding": float(paid - _d(r["recovered_amount"])),
+            "cancelled": bool(r["cancelled_at"]), "cancel_reason": r["cancel_reason"], "cancelled_by_name": _name(ctx, r["cancelled_by"]), "cancelled_at": r["cancelled_at"],
+            "unapproved": bool(r["unapproved"])}
 
 
 def ledger(ctx: Ctx, wo_id) -> dict:
@@ -507,6 +546,31 @@ def decide_advance(ctx: Ctx, advance_id, approve: bool, remarks=None) -> dict:
     core.emit(ctx, "labour.advance.approved" if approve else "labour.advance.rejected", "lb_advance", r["id"], ctx.id, ctx.company_id, reference=r["reference"], remarks=note)
     accounts = [x["member_id"] for x in db.rows(ctx.conn, "SELECT member_id FROM lb_global_roles WHERE company_id=? AND role=?", (ctx.company_id, scope.ACCOUNTS))] if approve else []
     core.notify(ctx.conn, [r["requested_by"]] + accounts, "Advance %s was %s" % (r["reference"], "approved" if approve else "rejected: " + note), "#/labour/payments", skip=ctx.id)
+    return _advance_out(ctx, _advance(ctx, r["id"]))
+
+
+def cancel_advance(ctx: Ctx, advance_id, remarks) -> dict:
+    """Accounts or the Managing Partner cancels an approved payment that will not be made (or the unpaid balance of one paid in
+    part), with a reason. It leaves the payables queue. Nothing is deleted: who, when and why stay on the record."""
+    r = _advance(ctx, advance_id)
+    a = acc.load(ctx)
+    acc.need(a, scope.PAY_VIEW, r["site_id"], "see advances")
+    if not (a.can(scope.PAY_MARK_PAID, r["site_id"]) or a.can(scope.PAY_FINAL, r["site_id"])):
+        raise Forbidden("Only Accounts or the Managing Partner can cancel an approved payment")
+    if r["cancelled_at"]:
+        raise RuleError("This payment is already cancelled")
+    paid = _d(r["paid_amount"]) if r["status"] == pr.PAID else ZERO
+    if r["status"] not in (pr.ADV_APPROVED, pr.PAID) or r["unapproved"] or _d(r["amount"]) - paid <= 0:
+        raise RuleError("Only an approved payment that is not yet fully paid can be cancelled")
+    why = inputs.text(remarks, "A reason for cancelling", 300, required=True)
+    left = _d(r["amount"]) - paid
+    ctx.conn.execute("UPDATE lb_advances SET status=?, cancelled_by=?, cancelled_at=?, cancel_reason=? WHERE id=?", (pr.PAID if paid > 0 else pr.REJECTED, ctx.id, core.now(), why, r["id"]))
+    f = _wo_facts(ctx, r["wo_id"])
+    core.log(ctx.conn, "lb_wo", r["wo_id"], ctx.id, "Payment %s cancelled" % r["reference"], "Rs. %s not paid. %s" % (core.inr(left), why))
+    core.emit(ctx, "labour.advance.cancelled", "lb_advance", r["id"], ctx.id, ctx.company_id, reference=r["reference"], amount=float(left), reason=why)
+    core.notify(ctx.conn, _partners(ctx) + _team(ctx, r["site_id"], ("pm", "qs")) + [r["requested_by"]],
+                "%s cancelled the payment %s of Rs. %s to %s: %s" % (ctx.me.name, r["reference"], core.inr(left), f["vendor"], why[:120]),
+                _link(r["list_id"]) if r["list_id"] else "#/labour/work-orders/" + r["wo_id"], skip=ctx.id)
     return _advance_out(ctx, _advance(ctx, r["id"]))
 
 

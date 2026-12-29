@@ -211,3 +211,79 @@ class Backup(WCase):
         self.assertEqual(bills.get_bill(self.as_("acc"), bid)["backup"]["man_days"], 6.0)          # kept with the approved bill
         from app.labour import pdf
         self.assertTrue(pdf.bill_pdf(self.as_("md"), bid)[0].startswith(b"%PDF"))
+
+
+class PaidOrNot(WCase):
+    """After the list is approved: what is paid, what is not, cancelling what will not be paid, and the payments of a work order."""
+
+    def setUp(self):
+        super().setUp()
+        p = self.make()
+        pay.pm_approve(self.as_("pm"), p["id"])
+        self.p = pay.final_approve(self.as_("md"), p["id"])
+        self.adv = db.row(self.conn, "SELECT * FROM lb_advances")["id"]
+        self.bid = self.bill_of(self.p)["bill_id"]
+
+    def test_the_list_says_how_many_of_its_payments_are_made(self):
+        s = lambda: pay.list_lists(self.as_("md"))["lists"][0]
+        self.assertEqual((s()["pay_rows"], s()["pay_rows_paid"], s()["pay_state"], s()["unpaid_total"]), (2, 0, "unpaid", 11876.0))
+        pay.mark_paid(self.as_("acc"), self.adv, {"pay_date": day(), "pay_ref": "U1"})
+        self.assertEqual((s()["pay_rows_paid"], s()["pay_state"], s()["paid_total"], s()["unpaid_total"]), (1, "part", 6800.0, 5076.0))
+        bills.mark_paid(self.as_("acc"), self.bid, {"pay_date": day(), "pay_ref": "U2"})
+        self.assertEqual((s()["pay_rows_paid"], s()["pay_state"], s()["unpaid_total"]), (2, "full", 0.0))
+
+    def test_accounts_or_the_managing_partner_cancels_an_unpaid_payment_with_a_reason(self):
+        for who in ("pm", "qs", "se1"):
+            with self.assertRaises(Forbidden, msg=who):
+                pay.cancel_advance(self.as_(who), self.adv, "x")
+        with self.assertRaises(RuleError):
+            pay.cancel_advance(self.as_("acc"), self.adv, "")
+        a = pay.cancel_advance(self.as_("acc"), self.adv, "Vendor left the site")
+        self.assertEqual((a["status_name"], a["cancelled"], a["cancel_reason"], a["cancelled_by_name"]), ("Cancelled", True, "Vendor left the site", "Accounts"))
+        with self.assertRaises(RuleError):
+            pay.cancel_advance(self.as_("md"), self.adv, "again")
+        with self.assertRaises(RuleError):
+            pay.mark_paid(self.as_("acc"), self.adv, {"pay_date": day(), "pay_ref": "U"})
+        row = next(r for r in pay.get_list(self.as_("md"), self.p["id"])["rows"] if r["kind"] == "advance")
+        self.assertEqual((row["pay_status"], row["pay_status_name"], row["cancel_reason"], row["can_cancel"]), ("cancelled", "Cancelled", "Vendor left the site", False))
+        self.assertEqual([x["reference"] for x in tally.queue(self.as_("acc"))["rows"]], ["CIF/WO/001/RAB-1"])           # out of the queue
+        self.assertEqual(pay.exposure(self.as_("md"), self.raju)["committed"], 0)
+        s = pay.list_lists(self.as_("md"))["lists"][0]
+        self.assertEqual((s["pay_rows_cancelled"], s["pay_state"]), (1, "part"))
+        self.assertTrue(any("cancelled the payment WP/CIF/0001-01" in r["text"] and "Vendor left the site" in r["text"] for r in db.rows(self.conn, "SELECT text FROM notifications WHERE member_id='md'")))
+        from app.labour import home
+        c = home.summary(self.as_("md"))["partner"]["cancelled"]
+        self.assertEqual([(x["reference"], x["amount"], x["cancel_reason"], x["cancelled_by_name"]) for x in c], [("WP/CIF/0001-01", 6800.0, "Vendor left the site", "Accounts")])
+
+    def test_the_balance_of_a_payment_paid_in_part_can_be_cancelled(self):
+        pay.mark_paid(self.as_("acc"), self.adv, {"pay_date": day(), "pay_ref": "U1", "paid_amount": 6000})
+        self.assertEqual(tally.queue(self.as_("acc"))["rows"][0]["amount"], 800.0)
+        a = pay.cancel_advance(self.as_("md"), self.adv, "Settled at 6,000")
+        self.assertEqual((a["status"], a["status_name"], a["advance_outstanding"]), ("paid", "Paid in part, balance cancelled", 6000.0))
+        self.assertEqual([x["reference"] for x in tally.queue(self.as_("acc"))["rows"]], ["CIF/WO/001/RAB-1"])
+
+    def test_every_payment_of_a_work_order_in_one_list_with_its_position(self):
+        m = tally.work_order_money(self.as_("pm"), self.wo)
+        self.assertEqual((m["payments"], m["summary"]["billed_total"], m["summary"]["to_pay"], m["summary"]["sd_outstanding"]), ([], 5400.0, 5076.0, 270.0))
+        bills.mark_paid(self.as_("acc"), self.bid, {"pay_date": day(), "pay_ref": "U1", "paid_amount": 3000})
+        self.load = None
+        tally.manual(self.as_("acc"), {"vendor_id": self.vendor, "site_id": "cif", "pay_date": day(), "amount": 2076, "bank_reference": "CHQ 9", "mis_reference": "CIF/WO/001/RAB-1", "voucher_no": "V7"})
+        m = tally.work_order_money(self.as_("md"), self.wo)
+        self.assertEqual([(r["type_name"], r["reference"], r["amount"], r["paid_total"], r["source_name"]) for r in m["payments"]],
+                         [("Bill payment", "CIF/WO/001/RAB-1", 3000.0, 3000.0, "Marked paid"), ("Bill payment", "CIF/WO/001/RAB-1", 2076.0, 5076.0, "Keyed by hand")])
+        self.assertEqual((m["summary"]["paid_total"], m["summary"]["to_pay"], m["summary"]["wo_value"]), (5076.0, 0.0, 75000.0))
+        pay.mark_paid(self.as_("acc"), self.adv, {"pay_date": day(), "pay_ref": "U2"})
+        r = tally.work_order_money(self.as_("pm"), self.raju)
+        self.assertEqual([(x["type_name"], x["reference"], x["amount"]) for x in r["payments"]], [("Weekly advance", "WP/CIF/0001-01", 6800.0)])
+        self.assertEqual(r["summary"]["advance_outstanding"], 6800.0)
+        with self.assertRaises(Forbidden):
+            tally.work_order_money(self.as_("se1"), self.wo)
+
+    def test_the_managing_partner_sees_what_is_unpaid_by_age(self):
+        from app.labour import home
+        u = home.summary(self.as_("md"))["partner"]["unpaid"]
+        self.assertEqual((u["count"], u["buckets"][0], sorted(x["reference"] for x in u["oldest"])),
+                         (2, {"label": "Up to 7 days", "count": 2, "amount": 11876.0}, ["CIF/WO/001/RAB-1", "WP/CIF/0001-01"]))
+        self.conn.execute("UPDATE lb_advances SET decided_at='2026-01-01 00:00:00'")
+        u = home.summary(self.as_("md"))["partner"]["unpaid"]
+        self.assertEqual((u["buckets"][3]["count"], u["oldest"][0]["reference"]), (1, "WP/CIF/0001-01"))

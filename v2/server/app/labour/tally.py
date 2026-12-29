@@ -69,7 +69,7 @@ def payables(ctx: Ctx, vendor_id: str | None = None, with_part_paid: bool = True
     for r in db.rows(ctx.conn, """SELECT a.*, w.number wo_number FROM lb_advances a JOIN lb_work_orders w ON w.id=a.wo_id
                                   WHERE a.company_id=? AND a.status IN %s%s ORDER BY a.decided_at, a.reference""" % (states, v_sql), (ctx.company_id,) + v_arg):
         left = _d(r["amount"]) - (_d(r["paid_amount"]) if r["status"] == "paid" else ZERO)
-        if left > 0 and not r["unapproved"]:
+        if left > 0 and not r["unapproved"] and not r["cancelled_at"]:          # a cancelled payment (or cancelled balance) is not owed any more
             out.append({"kind": paylog.ADVANCE, "type_name": "Weekly payment" if r["kind"] == 1 else "Ad hoc advance", "id": r["id"], "reference": r["reference"],
                         "vendor_id": r["vendor_id"], "site_id": r["site_id"], "wo_id": r["wo_id"], "wo_number": r["wo_number"], "open": left, "approved_at": r["decided_at"],
                         "part_paid": r["status"] == "paid", "href": "#/labour/payments/" + r["list_id"] if r["list_id"] else "#/labour/payments"})
@@ -736,6 +736,58 @@ def overview(ctx: Ctx) -> dict:
             "vendors": [{"id": v["id"], "name": v["name"], "code": v["code"]} for v in sorted(vendors.values(), key=lambda x: x["name"].lower())],
             "projects": [{"id": s["id"], "code": s["code"], "name": s["name"]} for s in sorted(sites.values(), key=lambda x: (x["code"] or ""))],
             "can": {"import": a.can(scope.PAY_MARK_PAID), "rollback": a.is_admin}}
+
+
+# ------------------------------------------------------------------ one work order: its money at a glance and every payment made on it
+def work_order_money(ctx: Ctx, wo_id) -> dict:
+    """The money position of a work order and every payment made on it, oldest first: weekly advances, ad hoc advances, bill
+    payments and SD releases, each with its date, references and amount, and a running total."""
+    a = acc.load(ctx)
+    wo = db.row(ctx.conn, """SELECT w.id, w.number, w.site_id, r.value FROM lb_work_orders w JOIN lb_wo_revisions r ON r.id=w.current_revision_id
+                             WHERE w.id=? AND w.company_id=?""", (wo_id if isinstance(wo_id, str) else "", ctx.company_id))
+    if not wo:
+        raise NotFound("Work order not found")
+    acc.need(a, scope.PAY_VIEW, wo["site_id"], "see payments")
+    items = {}                                                  # (kind, id) -> what was paid for, and how much the record itself says is paid
+    for r in db.rows(ctx.conn, "SELECT * FROM lb_advances WHERE wo_id=? AND status='paid'", (wo["id"],)):
+        kind = "Unapproved payment" if r["unapproved"] else ("Weekly advance" if r["kind"] == 1 else "Ad hoc advance")
+        items[(paylog.ADVANCE, r["id"])] = {"type_name": kind, "reference": r["reference"], "paid": _d(r["paid_amount"]), "pay_date": r["pay_date"], "pay_ref": r["pay_ref"],
+                                            "href": "#/labour/payments/" + r["list_id"] if r["list_id"] else None}
+    for r in db.rows(ctx.conn, "SELECT * FROM lb_bills WHERE wo_id=? AND status='approved' AND paid_amount>0", (wo["id"],)):
+        items[(paylog.BILL, r["id"])] = {"type_name": "Bill payment", "reference": r["number"], "paid": _d(r["paid_amount"]), "pay_date": r["pay_date"], "pay_ref": r["pay_ref"],
+                                         "href": "#/labour/bills/" + r["id"]}
+    for r in db.rows(ctx.conn, "SELECT * FROM lb_sd_releases WHERE wo_id=? AND status='paid'", (wo["id"],)):
+        items[(paylog.SD_RELEASE, r["id"])] = {"type_name": "SD release", "reference": r["reference"], "paid": _d(r["paid_amount"]), "pay_date": r["pay_date"], "pay_ref": r["pay_ref"], "href": None}
+    rows, seen = [], {}
+    for al in db.rows(ctx.conn, """SELECT a.kind, a.target_id, a.amount, p.pay_date, p.voucher_no, p.bank_reference, p.source, p.created_at FROM lb_tally_allocations a
+                                   JOIN lb_tally_payments p ON p.id=a.payment_id WHERE p.company_id=? AND a.reversed_at IS NULL ORDER BY p.pay_date, p.created_at""", (ctx.company_id,)):
+        it = items.get((al["kind"], al["target_id"]))
+        if not it:
+            continue
+        seen[(al["kind"], al["target_id"])] = seen.get((al["kind"], al["target_id"]), ZERO) + _d(al["amount"])
+        rows.append({"pay_date": al["pay_date"], "type_name": it["type_name"], "reference": it["reference"], "voucher_no": al["voucher_no"], "bank_reference": al["bank_reference"],
+                     "source_name": {"import": "Tally import", "manual": "Keyed by hand", "screen": "Marked paid"}[al["source"]], "amount": float(al["amount"]), "href": it["href"]})
+    for key, it in items.items():                               # paid before the payment register existed: shown from the record itself
+        rest = it["paid"] - seen.get(key, ZERO)
+        if rest > 0:
+            rows.append({"pay_date": it["pay_date"], "type_name": it["type_name"], "reference": it["reference"], "voucher_no": None, "bank_reference": it["pay_ref"], "source_name": "Marked paid",
+                         "amount": float(rest), "href": it["href"]})
+    rows.sort(key=lambda r: (r["pay_date"] or "", r["reference"]))
+    total = ZERO
+    for r in rows:
+        total += _d(r["amount"])
+        r["paid_total"] = float(total)
+    billed = _d(db.row(ctx.conn, "SELECT COALESCE(SUM(gross_amount), 0) g FROM lb_bills WHERE wo_id=? AND status='approved'", (wo["id"],))["g"])
+    adv = db.row(ctx.conn, "SELECT COALESCE(SUM(paid_amount), 0) p, COALESCE(SUM(recovered_amount), 0) r FROM lb_advances WHERE wo_id=? AND status='paid'", (wo["id"],))
+    sd = db.row(ctx.conn, "SELECT COALESCE(SUM(sd_amount), 0) s FROM lb_bills WHERE wo_id=? AND status='approved'", (wo["id"],))
+    rel = db.row(ctx.conn, "SELECT COALESCE(SUM(CASE WHEN status='paid' THEN paid_amount ELSE amount END), 0) s FROM lb_sd_releases WHERE wo_id=? AND status IN ('approved', 'paid')", (wo["id"],))
+    to_pay = sum((p["open"] for p in payables(ctx) if p["wo_id"] == wo["id"]), ZERO)
+    by_type: dict = {}
+    for r in rows:
+        by_type[r["type_name"]] = by_type.get(r["type_name"], 0) + r["amount"]
+    return {"wo_id": wo["id"], "number": wo["number"], "payments": rows,
+            "summary": {"wo_value": float(wo["value"]), "billed_total": float(billed), "paid_total": float(total), "advance_outstanding": float(_d(adv["p"]) - _d(adv["r"])),
+                        "to_pay": float(to_pay), "sd_outstanding": float(_d(sd["s"]) - _d(rel["s"])), "by_type": [{"type_name": k, "amount": v} for k, v in by_type.items()]}}
 
 
 def waiting(ctx: Ctx) -> list[dict]:

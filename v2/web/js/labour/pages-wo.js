@@ -5,6 +5,9 @@ import { ledgerCard } from './pages-pay.js';
 import { billsCard } from './pages-bills.js';
 import { L } from './state.js';
 
+// the values of one column, for a filter's choices
+const uniq = (rows, key) => [...new Set(rows.map((r) => r[key]).filter((v) => v != null && v !== ''))].sort().map((c) => [c, c]);
+
 // 'new' is listed before ':id' so it is not taken for an id
 export const woRoutes = [['/labour/work-orders', list], ['/labour/work-orders/new', form], ['/labour/work-orders/:id', one], ['/labour/work-orders/:id/edit', form],
   ['/labour/work-orders/:id/revise', form]];
@@ -19,6 +22,10 @@ const href = (w) => '#/labour/work-orders/' + w.id;
 async function list() {
   const data = await GET('/labour/work-orders');
   const rows = data.work_orders;
+  rows.forEach((w) => {                                 // two made-up columns, only to filter on
+    w._billing = w.weekly_billing ? 'Billed weekly' : 'Advance and RA bill';
+    w._expiry = w.shown_status === 'expired' ? 'Expired' : (w.status === 'active' && w.days_to_expiry != null && w.days_to_expiry <= 30 ? 'Expiring within 30 days' : '');
+  });
   const showMoney = rows.some(money);
   const columns = [
     { key: 'number', label: 'Work order', render: (w) => h('strong', null, w.number || 'Draft, no number yet') },
@@ -31,8 +38,11 @@ async function list() {
   return h('div', null,
     pageHead('Work orders', 'Labour orders to vendors: one vendor, one work head, with the rates and terms agreed.',
       data.draft_projects.length ? h('a', { class: 'btn primary', href: '#/labour/work-orders/new' }, icon('plus', 16), 'New work order') : null),
-    listTable({ columns, rows, searchKeys: ['number', 'vendor', 'work_head', 'project_code', 'project_name'], csvName: 'work-orders',
-      filters: [{ key: 'shown_status', label: 'All statuses', options: data.statuses }], onRow: (w) => { location.hash = href(w); },
+    listTable({ columns, rows, searchKeys: ['number', 'vendor', 'work_head', 'project_code', 'project_name'], csvName: 'work-orders', filterKey: 'labour-wo',
+      filters: [{ key: 'shown_status', label: 'All statuses', options: data.statuses }, { key: 'project_code', label: 'All projects', options: uniq(rows, 'project_code') },
+        { key: 'vendor', label: 'All vendors', options: uniq(rows, 'vendor') }, { key: 'work_head', label: 'All work heads', options: uniq(rows, 'work_head') },
+        { key: '_billing', label: 'Any billing', options: [['Billed weekly', 'Billed weekly from DLR'], ['Advance and RA bill', 'Weekly advance and RA bill']] },
+        { key: '_expiry', label: 'Any validity', options: [['Expiring within 30 days', 'Expiring within 30 days'], ['Expired', 'Expired']] }], onRow: (w) => { location.hash = href(w); },
       empty: 'No work orders yet.' }));
 }
 
@@ -96,7 +106,7 @@ async function one({ id }) {
       { key: 'unit', label: 'Unit' }, { key: 'quantity', label: 'Quantity', cls: 'num', render: (i) => num(i.quantity) }]
       .concat(money(w) ? [{ key: 'rate', label: 'Rate (Rs.)', cls: 'num', render: (i) => inr(i.rate) }, { key: 'amount', label: 'Amount (Rs.)', cls: 'num', render: (i) => inr(i.amount) }] : []);
     mount(view, h('a', { class: 'back', href: '#/labour/work-orders' }, 'All work orders'),
-      pageHead(w.number || 'Draft work order', w.vendor + ' · ' + w.work_head + ' · ' + w.project_code + (w.revision_no ? ' · R' + w.revision_no : ''), ...buttons), notes,
+      pageHead(w.number || 'Draft work order', w.vendor + ' · ' + w.work_head + ' · ' + w.project_code + (w.revision_no ? ' · R' + w.revision_no : ''), ...buttons), notes, moneyTop,
       pendingRevision(w, post),
       section('Details', kv([['Status', statusBadge(w)], ['Project', w.project_code + ' · ' + w.project_name], ['Work head', w.work_head], ['Vendor', w.vendor + ' (' + w.vendor_code + ')'],
         ['Work order date', w.wo_date ? fdate(w.wo_date) : null], ['Start date', w.start_date ? fdate(w.start_date) : null],
@@ -111,15 +121,45 @@ async function one({ id }) {
       section('Items', w.items.length ? listTable({ columns: itemCols, rows: w.items, searchKeys: [] }) : empty('No items yet', 'Add piece rate or manpower items before submitting.')),
       section('Site engineers', h('p', { class: 'muted' }, 'They enter the daily labour count for this work order, each for their own area.'),
         w.engineers.length ? h('div', { class: 'chips' }, w.engineers.map((e) => h('span', { class: 'chip' }, e.name))) : h('p', { class: 'muted' }, 'Nobody assigned yet.')),
-      revisionHistory(w), weekBox, billsBox, ledgerBox, section('History', timelineView(w.history)));
+      revisionHistory(w), weekBox, billsBox, payBox, ledgerBox, section('History', timelineView(w.history)));
     const fillLedger = () => ledgerCard(w, fillLedger).then((c) => mount(ledgerBox, c)).catch(() => {});
     const fillWeeks = () => weekCard(w).then((c) => mount(weekBox, c)).catch(() => {});
-    const fillBills = () => billsCard(w, () => { fillBills(); fillLedger(); fillWeeks(); }).then((c) => mount(billsBox, c)).catch(() => {});
-    if (w.number && (w.status === 'active' || w.status === 'closed')) { fillLedger(); fillBills(); fillWeeks(); }
+    const fillMoney = () => moneyCards(w).then((c) => { mount(moneyTop, c ? c.top : null); mount(payBox, c ? c.payments : null); }).catch(() => {});
+    const fillBills = () => billsCard(w, () => { fillBills(); fillLedger(); fillWeeks(); fillMoney(); }).then((c) => mount(billsBox, c)).catch(() => {});
+    mount(moneyTop); mount(payBox); mount(weekBox); mount(billsBox); mount(ledgerBox);
+    if (w.number && (w.status === 'active' || w.status === 'closed')) { fillLedger(); fillBills(); fillWeeks(); fillMoney(); }
   };
-  const ledgerBox = h('div'), billsBox = h('div'), weekBox = h('div');
+  const ledgerBox = h('div', { id: 'wo-ledger' }), billsBox = h('div', { id: 'wo-bills' }), weekBox = h('div', { id: 'wo-weeks' }), payBox = h('div', { id: 'wo-payments' }), moneyTop = h('div');
   draw(await GET('/labour/work-orders/' + id));
   return view;
+}
+
+// The money of a work order at a glance (shown at the top of the page) and every payment made on it, oldest first.
+async function moneyCards(w) {
+  if (!(L.status.can && L.status.can.pay)) return null;
+  let d;
+  try { d = await GET('/labour/work-orders/' + w.id + '/money'); } catch (e) { return null; }
+  const m = d.summary;
+  const jump = (id) => () => { const t = document.getElementById(id); if (t) t.scrollIntoView({ behavior: 'smooth' }); };
+  const stat = (label, value, sub, to, alert) => h('div', { class: 'stat' + (alert ? ' alert' : ''), style: 'cursor:pointer', onclick: jump(to) },
+    h('div', { class: 'label' }, label), h('div', { class: 'value', style: 'font-size:20px' }, value), sub ? h('div', { class: 'sub' }, sub) : null);
+  const pct = (x) => (m.wo_value ? Math.round(x * 1000 / m.wo_value) / 10 + '% of the value' : null);
+  const top = h('div', { class: 'stats' },
+    stat('Work order value', inr(m.wo_value), null, 'wo-bills'), stat('Billed', inr(m.billed_total), pct(m.billed_total), 'wo-bills'),
+    stat('Paid', inr(m.paid_total), d.payments.length + (d.payments.length === 1 ? ' payment' : ' payments') + (m.wo_value ? ' · ' + pct(m.paid_total) : ''), 'wo-payments'),
+    stat('Advance outstanding', inr(m.advance_outstanding), 'Paid, not yet recovered in bills', 'wo-ledger'),
+    stat('Approved, still to pay', inr(m.to_pay), null, 'wo-weeks', m.to_pay > 0),
+    stat('Security deposit held', inr(m.sd_outstanding), null, 'wo-bills'));
+  const payments = section('Payments made (' + d.payments.length + ')', d.payments.length ? [
+    h('p', { class: 'muted' }, 'Every payment to the vendor on this work order, oldest first. ' + m.by_type.map((t) => t.type_name + ' ' + inr(t.amount)).join(' · ') + '.'),
+    h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+      h('thead', null, h('tr', null, h('th', null, 'Paid on'), h('th', null, 'Type'), h('th', null, 'For'), h('th', null, 'Bank or Tally reference'), h('th', { class: 'num' }, 'Amount'), h('th', { class: 'num' }, 'Total paid'))),
+      h('tbody', null, d.payments.map((p) => h('tr', null, h('td', null, p.pay_date ? fdate(p.pay_date) : ''), h('td', null, p.type_name),
+        h('td', null, p.href ? h('a', { href: p.href }, p.reference) : h('strong', null, p.reference)),
+        h('td', null, [p.bank_reference, p.voucher_no ? 'voucher ' + p.voucher_no : null].filter(Boolean).join(' · '), h('div', { class: 'muted small' }, p.source_name)),
+        h('td', { class: 'num' }, inr(p.amount)), h('td', { class: 'num' }, h('strong', null, inr(p.paid_total))))))))]
+    : h('p', { class: 'muted' }, 'No payment has been made on this work order yet.'));
+  return { top, payments };
 }
 
 // Week by week: labour from the approved daily labour reports, what was billed and advanced, what is paid and what is still to pay.

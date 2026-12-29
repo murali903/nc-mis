@@ -177,6 +177,38 @@ def _vendor_approvals(ctx: Ctx, site_ids: set) -> list[dict]:
     return sorted(out.values(), key=lambda g: g["vendor"].lower())
 
 
+def _unpaid_by_age(ctx: Ctx, today: dt.date) -> dict:
+    """What is approved and not yet paid, by how long it has waited, with the oldest items named."""
+    names = {v["id"]: v["name"] for v in db.rows(ctx.conn, "SELECT id, name FROM lb_vendors WHERE company_id=?", (ctx.company_id,))}
+    buckets = [{"label": "Up to 7 days", "upto": 7, "count": 0, "amount": 0.0}, {"label": "8 to 15 days", "upto": 15, "count": 0, "amount": 0.0},
+               {"label": "16 to 30 days", "upto": 30, "count": 0, "amount": 0.0}, {"label": "More than 30 days", "upto": None, "count": 0, "amount": 0.0}]
+    items = []
+    for p in tally.payables(ctx):
+        at = core.to_ist(p["approved_at"])
+        age = (today - at.date()).days if at else 0
+        b = next(x for x in buckets if x["upto"] is None or age <= x["upto"])
+        b["count"] += 1
+        b["amount"] += float(p["open"])
+        items.append({"reference": p["reference"], "type_name": p["type_name"], "vendor": names.get(p["vendor_id"], ""), "wo_number": p["wo_number"], "amount": float(p["open"]),
+                      "age_days": age, "part_paid": p["part_paid"], "href": p["href"]})
+    items.sort(key=lambda x: -x["age_days"])
+    return {"buckets": [{k: v for k, v in b.items() if k != "upto"} for b in buckets], "oldest": items[:8], "count": len(items)}
+
+
+def _cancelled(ctx: Ctx) -> list[dict]:
+    """Payments cancelled in the last 30 days, with the reason: the Managing Partner sees what Accounts decided not to pay."""
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
+    out = []
+    for r in db.rows(ctx.conn, """SELECT a.*, v.name vendor, w.number wo_number FROM lb_advances a JOIN lb_vendors v ON v.id=a.vendor_id JOIN lb_work_orders w ON w.id=a.wo_id
+                                  WHERE a.company_id=? AND a.cancelled_at>=? ORDER BY a.cancelled_at DESC LIMIT 20""", (ctx.company_id, since)):
+        paid = _d(r["paid_amount"]) if r["status"] == "paid" else ZERO
+        who = ctx.members.get(r["cancelled_by"])
+        out.append({"reference": r["reference"], "vendor": r["vendor"], "wo_number": r["wo_number"], "amount": float(_d(r["amount"]) - paid), "cancel_reason": r["cancel_reason"],
+                    "cancelled_by_name": who.name if who else None, "cancelled_at": r["cancelled_at"],
+                    "href": "#/labour/payments/" + r["list_id"] if r["list_id"] else "#/labour/work-orders/" + r["wo_id"]})
+    return out
+
+
 def summary(ctx: Ctx) -> dict:
     a = acc.load(ctx)
     today = core.today()
@@ -191,6 +223,7 @@ def summary(ctx: Ctx) -> dict:
         out["partner"] = {"week_payments": weeks, "week_total": sum(w["list_total"] for w in weeks), "advances": adv,
                           "advance_outstanding": sum(x["advance_outstanding"] for x in adv), "missing_dlr": _missing(ctx, sites, today),
                           "payables_total": float(sum((p["open"] for p in tally.payables(ctx)), ZERO)),
+                          "unpaid": _unpaid_by_age(ctx, today), "cancelled": _cancelled(ctx),
                           "vendor_approvals": _vendor_approvals(ctx, {s["id"] for s in sites}) if scope.MANAGING_PARTNER in a.global_roles else []}
     mine = {sid for sid, role in a.project_roles.items() if role in (scope.PM, scope.QS)}
     if mine:

@@ -3,6 +3,9 @@ import { h, mount, GET, PUT, run, icon, inr, fdate, modal, field, select, sectio
 import { L, ROLE_NAMES, canSetup } from './state.js';
 import { workHeadsCard } from './pages-masters.js';
 
+// the values of one column, for a filter's choices
+const uniq = (rows, key) => [...new Set(rows.map((r) => r[key]).filter((v) => v != null && v !== ''))].sort().map((c) => [c, c]);
+
 // '/labour' is kept as an older address of the project list
 export const teamRoutes = [['/labour', home], ['/labour/projects', home], ['/labour/projects/:id', project], ['/labour/setup', setup]];
 
@@ -37,7 +40,8 @@ async function home() {
       { key: 'team', label: 'Team', sortable: false, render: (p) => (count(p, 'pm') + count(p, 'qs') + count(p, 'site_engineer'))
         ? count(p, 'pm') + ' PM, ' + count(p, 'qs') + ' QS, ' + count(p, 'site_engineer') + ' engineers' : h('span', { class: 'muted' }, 'Nobody assigned'), csv: (p) => count(p, 'pm') + '/' + count(p, 'qs') + '/' + count(p, 'site_engineer') },
     ],
-    rows: projects, searchKeys: ['code', 'name', 'client'], csvName: 'projects',
+    rows: projects, searchKeys: ['code', 'name', 'client'], csvName: 'projects', filterKey: 'labour-projects',
+    filters: [{ key: 'status_name', label: 'All statuses', options: uniq(projects, 'status_name') }, { key: 'client', label: 'All clients', options: uniq(projects, 'client') }],
     onRow: (p) => { location.hash = '#/labour/projects/' + p.id; },
     empty: 'No projects yet. Projects are the sites set up under Sites and offices.',
   });
