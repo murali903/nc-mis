@@ -141,6 +141,30 @@ async function one({ id }) {
       p.status === 'approved' ? { key: 'pay_status_name', label: 'Payment', render: (r) => (r.pay_status ? [h('span', { class: 'badge ' + (ADV_TONE[r.pay_status] || 'neutral') }, r.pay_status_name),
         r.pay_status === 'paid' ? h('div', { class: 'muted small' }, fdate(r.pay_date) + ' · ' + r.pay_ref) : h('div', { class: 'muted small' }, r.payment_ref)] : (r.pay_status_name || '')) } : null,
       edit ? { key: 'edit', label: '', sortable: false, render: (r) => h('button', { class: 'btn sm', onclick: (e) => { e.stopPropagation(); rowEdit(r); } }, 'Change') } : null].filter(Boolean);
+    // a weekly bill on the list: its amount is the bill's net payable and is changed in the bill; here the row can only be held
+    const holdEdit = (r) => {
+      const hold = h('input', { type: 'checkbox', checked: r.hold }), why = h('input', { maxlength: 300, value: r.hold_reason || '' });
+      const save = h('button', { class: 'btn primary' }, 'Save');
+      const box = modal({ title: r.vendor + ' · ' + r.bill_number, body: h('div', null,
+        h('p', { class: 'muted' }, 'Net payable ' + inr(r.net_payable) + '. To change the figures, open the bill. A bill on hold is not approved with this list and comes back in next week\'s list.'),
+        h('div', { class: 'field' }, h('span', null, h('span', { style: 'display:inline-flex;gap:8px;align-items:center' }, hold, 'Hold: do not approve this bill this week'))), field('Reason for the hold', why)),
+        actions: [h('button', { class: 'btn', onclick: () => box.close() }, 'Cancel'), save] });
+      save.onclick = () => run(save, async () => { draw(await PUT('/labour/payment-rows/' + r.id, { hold: hold.checked, hold_reason: why.value })); box.close(); }, 'Saved');
+    };
+    const less = (r) => r.sd_amount + r.tds_amount + r.recovery_amount + r.debit_amount;
+    const billColumns = [
+      { key: 'vendor', label: 'Vendor', render: (r) => [h('strong', null, r.vendor), h('div', { class: 'muted small' }, r.work_head + ' · ' + r.number)] },
+      { key: 'bill_number', label: 'Bill', render: (r) => [h('a', { href: '#/labour/bills/' + r.bill_id, onclick: (e) => e.stopPropagation() }, r.bill_number),
+        h('div', { class: 'muted small' }, r.period_from ? fdate(r.period_from) + ' to ' + fdate(r.period_to) : ''), r.problem ? h('div', { class: 'small', style: 'color:#b3402f' }, r.problem) : null] },
+      { key: 'man_days', label: 'Daily wage', cls: 'num', render: (r) => [n(r.man_days) + ' man-days', r.ot_hours ? h('div', { class: 'muted small' }, n(r.ot_hours) + ' h overtime') : null] },
+      { key: 'gross_amount', label: 'Bill value', cls: 'num', render: (r) => inr(r.gross_amount) },
+      { key: 'less', label: 'Less', cls: 'num', sortable: false, render: (r) => (less(r) ? [inr(less(r)), h('div', { class: 'muted small' },
+        [r.sd_amount ? 'SD ' + inr(r.sd_amount) : null, r.tds_amount ? 'TDS ' + inr(r.tds_amount) : null, r.recovery_amount ? 'advance ' + inr(r.recovery_amount) : null, r.debit_amount ? 'debits ' + inr(r.debit_amount) : null].filter(Boolean).join(' · '))] : '') },
+      { key: 'payable', label: 'To pay', cls: 'num', render: (r) => [r.hold ? h('span', { class: 'badge warn' }, 'Hold') : h('strong', null, inr(r.payable)), r.hold_reason ? h('div', { class: 'muted small' }, r.hold_reason) : null] },
+      p.status === 'approved' ? { key: 'pay_status_name', label: 'Payment', render: (r) => (r.pay_status ? [h('span', { class: 'badge ' + ({ unpaid: 'info', part: 'warn', paid: 'success' }[r.pay_status] || 'neutral') }, r.pay_status_name),
+        r.pay_status === 'paid' || r.pay_status === 'part' ? h('div', { class: 'muted small' }, inr(r.paid_amount) + (r.pay_date ? ' · ' + fdate(r.pay_date) : '')) : null] : (r.pay_status_name || '')) } : null,
+      edit ? { key: 'edit', label: '', sortable: false, render: (r) => h('button', { class: 'btn sm', onclick: (e) => { e.stopPropagation(); holdEdit(r); } }, r.hold ? 'Release' : 'Hold') } : null].filter(Boolean);
+    const advRows = p.rows.filter((r) => r.kind !== 'bill'), billRows = p.rows.filter((r) => r.kind === 'bill');
     const buttons = [
       p.can.documents ? h('button', { class: 'btn', onclick: (e) => run(e.currentTarget, () => openFile('/api/labour/payments/' + p.id + '/pdf')) }, icon('file', 15), 'PDF') : null,
       p.can.documents ? h('button', { class: 'btn', onclick: (e) => run(e.currentTarget, () => openFile('/api/labour/payments/' + p.id + '/excel', 'Payment-list-' + p.number.replace(/\//g, '-') + '.xlsx')) }, icon('download', 15), 'Excel') : null,
@@ -153,14 +177,18 @@ async function one({ id }) {
     mount(view, h('a', { class: 'back', href: '#/labour/payments' }, 'All payment lists'),
       pageHead(p.number, p.project_code + ' · ' + p.project_name + ' · ' + fdate(p.period_from) + ' to ' + fdate(p.period_to), buttons),
       h('div', { class: 'card', style: 'padding:14px 16px;margin-bottom:14px' },
-        h('div', { style: 'display:flex;gap:14px;align-items:center;flex-wrap:wrap' }, statusBadge(p), h('strong', null, 'To pay: ' + inr(p.list_total)), h('span', { class: 'muted small' }, p.working_days + ' working days a week')),
+        h('div', { style: 'display:flex;gap:14px;align-items:center;flex-wrap:wrap' }, statusBadge(p), h('strong', null, 'To pay: ' + inr(p.list_total)),
+          billRows.length ? h('span', null, 'Advances ' + inr(p.advance_total) + ' · Weekly bills ' + inr(p.bill_total)) : null, h('span', { class: 'muted small' }, p.working_days + ' working days a week')),
         h('div', { class: 'muted small', style: 'margin-top:8px' }, 'Prepared by ' + (p.created_by_name || '') + (p.pm_approved_by_name ? ' · PM: ' + p.pm_approved_by_name + ', ' + fdatetime(p.pm_approved_at) : '')
           + (p.approved_by_name ? ' · Final: ' + p.approved_by_name + ', ' + fdatetime(p.approved_at) : ''))),
       p.last_remarks && p.status === 'draft' ? h('div', { class: 'callout bad' }, icon('alert'), h('div', null, h('b', null, 'Returned: '), p.last_remarks)) : null,
       p.unapproved_days.length ? h('div', { class: 'callout bad' }, icon('alert'), h('div', null, h('b', null, 'Not approved yet: '), p.unapproved_days.map(fdate).join(', '),
         '. Labour on these days is not in the list. Approve the DLR and regenerate, or it is paid in the next list.')) : null,
-      section('Vendors', p.rows.length ? listTable({ columns, rows: p.rows, searchKeys: ['vendor', 'number'] }) : empty('No vendor has approved attendance in this period', 'Approve the daily labour reports of the period, then regenerate.'),
-        h('p', { class: 'muted small', style: 'margin-top:8px' }, 'Recommended = man-days / working days a week x weekly advance per person, rounded to Rs. 100. "Weeks, no bill" is counted from the start of the work order until RA bills are in use.')),
+      !p.rows.length ? section('Vendors', empty('No vendor has approved attendance in this period', 'Approve the daily labour reports of the period, then regenerate.')) : null,
+      advRows.length ? section('Advances' + (billRows.length ? ' (' + inr(p.advance_total) + ')' : ''), listTable({ columns, rows: advRows, searchKeys: ['vendor', 'number'] }),
+        h('p', { class: 'muted small', style: 'margin-top:8px' }, 'Recommended = man-days / working days a week x weekly advance per person, rounded to Rs. 100. "Weeks, no bill" is counted from the start of the work order until RA bills are in use.')) : null,
+      billRows.length ? section('Weekly bills of daily-wage vendors (' + inr(p.bill_total) + ')', listTable({ columns: billColumns, rows: billRows, searchKeys: ['vendor', 'number', 'bill_number'], onRow: (r) => { location.hash = '#/labour/bills/' + r.bill_id; } }),
+        h('p', { class: 'muted small', style: 'margin-top:8px' }, 'Each bill is made from the daily-wage man-days and overtime in the approved daily labour reports, at the work order\'s rates. Approving this list approves these bills; they are then paid as bills, by their bill number.')) : null,
       section('History', h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('tbody', null, p.history.map((x) => h('tr', null, h('td', null, x.action), h('td', null, x.actor), h('td', null, fdatetime(x.at)), h('td', null, x.remarks || ''))))))));
   };
   const refresh = async () => draw(await GET('/labour/payments/' + id));

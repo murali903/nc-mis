@@ -99,6 +99,11 @@ def _period(ctx: Ctx, site: dict, until=None) -> tuple[dt.date, dt.date]:
         end = att.parse_day(until, "Period end")
         if end < start or end > today:
             raise RuleError("The period must end between %s and today" % start.isoformat())
+        return start, end
+    # a week in which nobody entered any labour has nothing to pay: the period runs on to the end of the first week that has some
+    while end < today and not db.row(ctx.conn, """SELECT 1 FROM lb_attendance_days d JOIN lb_attendance_entries e ON e.day_id=d.id
+                                                  WHERE d.site_id=? AND d.day>=? AND d.day<=? AND e.wo_id IS NOT NULL LIMIT 1""", (site["id"], start.isoformat(), end.isoformat())):
+        end = min(end + dt.timedelta(days=7), today)
     return start, end
 
 
@@ -129,7 +134,9 @@ def _build_rows(ctx: Ctx, list_id: str, site_id: str, end: dt.date, working_days
     ctx.conn.execute("DELETE FROM lb_payment_rows WHERE list_id=?", (list_id,))
     today = core.today().isoformat()
     live = lambda f: f["status"] == ws.ACTIVE and not (f["expiry_date"] and f["expiry_date"] < today)          # no weekly payment on an expired work order until it is revised
-    facts = sorted((f for f in (_wo_facts(ctx, w) for w in days) if f and live(f) and days[f["id"]] > 0), key=lambda f: (f["vendor"].lower(), f["number"]))
+    from . import weekly                                         # imported here: it builds on bills, which build on this module's tables
+    billed_weekly = weekly.order_ids(ctx, site_id)                # these get the week's bill instead of an advance (weekly.build_rows)
+    facts = sorted((f for f in (_wo_facts(ctx, w) for w in days if w not in billed_weekly) if f and live(f) and days[f["id"]] > 0), key=lambda f: (f["vendor"].lower(), f["number"]))
     for n, f in enumerate(facts, 1):
         md = days[f["id"]]
         rate = _d(f["weekly_advance_per_person"])
@@ -182,8 +189,14 @@ def generate(ctx: Ctx, data: dict) -> dict:
     lid, number, now = db.new_id(), _next_number(ctx, site), core.now()
     ctx.conn.execute("""INSERT INTO lb_payment_lists(id, company_id, site_id, number, period_from, period_to, working_days, status, created_by, created_at, updated_at)
                         VALUES (?,?,?,?,?,?,?,'draft',?,?,?)""", (lid, ctx.company_id, site["id"], number, start.isoformat(), end.isoformat(), working, ctx.id, now, now))
-    _build_rows(ctx, lid, site["id"], end, working, number)
-    core.log(ctx.conn, "lb_payment_list", lid, ctx.id, "Generated", "%s to %s" % (start.isoformat(), end.isoformat()))
+    open_days = _build_rows(ctx, lid, site["id"], end, working, number)
+    from . import weekly
+    skipped = weekly.build_rows(ctx, _list(ctx, lid))
+    if not db.row(ctx.conn, "SELECT 1 FROM lb_payment_rows WHERE list_id=? LIMIT 1", (lid,)):
+        why = ("Labour was entered on %s but the daily labour report is not approved yet. Approve it first." % ", ".join(inputs.nice_date(d) for d in open_days[:5])) if open_days \
+            else "No approved labour is waiting to be paid."
+        raise RuleError("There is nothing to pay for %s to %s. %s%s" % (inputs.nice_date(start.isoformat()), inputs.nice_date(end.isoformat()), why, (" " + " ".join(skipped)) if skipped else ""))
+    core.log(ctx.conn, "lb_payment_list", lid, ctx.id, "Generated", "%s to %s" % (inputs.nice_date(start.isoformat()), inputs.nice_date(end.isoformat())))
     core.emit(ctx, "labour.payment_list.generated", "lb_payment_list", lid, ctx.id, ctx.company_id, number=number, site_id=site["id"], period_from=start.isoformat(), period_to=end.isoformat())
     return get_list(ctx, lid)
 
@@ -197,6 +210,8 @@ def regenerate(ctx: Ctx, list_id) -> dict:
     if pl["status"] != pr.DRAFT:
         raise RuleError("Only a draft can be regenerated. This list is %s." % pr.STATUS_NAMES[pl["status"]].lower())
     _build_rows(ctx, pl["id"], pl["site_id"], dt.date.fromisoformat(pl["period_to"]), pl["working_days"], pl["number"])
+    from . import weekly
+    weekly.build_rows(ctx, pl)
     ctx.conn.execute("UPDATE lb_payment_lists SET updated_at=? WHERE id=?", (core.now(), pl["id"]))
     core.log(ctx.conn, "lb_payment_list", pl["id"], ctx.id, "Regenerated from attendance")
     return get_list(ctx, pl["id"])
@@ -208,6 +223,8 @@ def discard(ctx: Ctx, list_id) -> dict:
     acc.need(acc.load(ctx), scope.PAY_PREPARE, pl["site_id"], "discard a draft payment list")
     if pl["status"] != pr.DRAFT:
         raise RuleError("Only a draft can be discarded")
+    from . import weekly
+    weekly.on_discard(ctx, pl)
     ctx.conn.execute("DELETE FROM lb_payment_rows WHERE list_id=?", (pl["id"],))
     ctx.conn.execute("DELETE FROM lb_payment_lists WHERE id=?", (pl["id"],))
     core.emit(ctx, "labour.payment_list.discarded", "lb_payment_list", pl["id"], ctx.id, ctx.company_id, number=pl["number"], site_id=pl["site_id"])
@@ -227,6 +244,17 @@ def update_row(ctx: Ctx, row_id, data: dict) -> dict:
     _open_site(ctx, r["site_id"])
     hold = inputs.flag(data["hold"]) if "hold" in data else bool(r["hold"])
     reason = inputs.text(data["hold_reason"] if "hold_reason" in data else r["hold_reason"], "Reason for the hold", 300) if hold else None
+    if r["bill_id"]:
+        # the amount of a bill row is the bill's net payable: it is changed in the bill, never here. The row can only be held.
+        if hold and not reason:
+            raise RuleError("Say why this row is on hold")
+        note = inputs.text(data["remarks"] if "remarks" in data else r["remarks"], "Remarks", 300)
+        if (bool(r["hold"]), r["hold_reason"], r["remarks"]) != (hold, reason, note):
+            ctx.conn.execute("UPDATE lb_payment_rows SET remarks=?, hold=?, hold_reason=? WHERE id=?", (note, 1 if hold else 0, reason, r["id"]))
+            ctx.conn.execute("UPDATE lb_payment_lists SET updated_at=? WHERE id=?", (core.now(), r["list_id"]))
+            core.emit(ctx, "labour.payment_row.changed", "lb_payment_list", r["list_id"], ctx.id, ctx.company_id, row=r["id"], payment_ref=r["payment_ref"],
+                      old={"hold": bool(r["hold"]), "hold_reason": r["hold_reason"]}, new={"hold": hold, "hold_reason": reason})
+        return get_list(ctx, r["list_id"])
     actual = inputs.money(data["actual_amount"], "Actual amount") if data.get("actual_amount") not in (None, "") else (_d(r["actual_amount"]) if "actual_amount" not in data else None)
     if actual is None:
         raise RuleError("Actual amount is required")
@@ -247,6 +275,10 @@ def _check_rows(ctx: Ctx, pl: dict) -> list[dict]:
     if not rows:
         raise RuleError("This list has no rows: no work order has approved attendance in the period")
     for r in rows:
+        if r["bill_id"]:                                          # a weekly bill: its own checks run when it is submitted, certified and approved
+            if r["hold"] and not r["hold_reason"]:
+                raise RuleError("Say why %s is on hold" % r["payment_ref"])
+            continue
         f = _wo_facts(ctx, r["wo_id"])
         pr.check_row(_d(r["recommended_amount"]), _d(r["actual_amount"]), r["remarks"], bool(r["hold"]), r["hold_reason"])
         pr.check_within_value("%s, %s" % (f["vendor"], f["number"]), exposure(ctx, r["wo_id"], pl["id"])["committed"], pr.payable(r["actual_amount"], r["hold"]), _d(f["value"]))
@@ -272,6 +304,8 @@ def pm_approve(ctx: Ctx, list_id, remarks=None) -> dict:
     if pl["status"] != pr.DRAFT:
         raise RuleError("This list is not a draft")
     _check_rows(ctx, pl)
+    from . import weekly
+    weekly.on_pm_approve(ctx, pl)
     note = inputs.text(remarks, "Comment", 500)
     now = core.now()
     ctx.conn.execute("UPDATE lb_payment_lists SET status='pm_approved', pm_approved_by=?, pm_approved_at=?, last_remarks=NULL, updated_at=? WHERE id=?", (ctx.id, now, now, pl["id"]))
@@ -289,6 +323,8 @@ def send_back(ctx: Ctx, list_id, remarks) -> dict:
     if pl["status"] != pr.PM_APPROVED:
         raise RuleError("Only a list waiting for final approval can be returned")
     note = inputs.text(remarks, "A comment saying what to change", 500, required=True)
+    from . import weekly
+    weekly.on_return(ctx, pl, note)
     ctx.conn.execute("UPDATE lb_payment_lists SET status='draft', pm_approved_by=NULL, pm_approved_at=NULL, last_remarks=?, updated_at=? WHERE id=?", (note, core.now(), pl["id"]))
     core.log(ctx.conn, "lb_payment_list", pl["id"], ctx.id, "Returned", note)
     core.emit(ctx, "labour.payment_list.returned", "lb_payment_list", pl["id"], ctx.id, ctx.company_id, number=pl["number"], remarks=note)
@@ -306,9 +342,12 @@ def final_approve(ctx: Ctx, list_id, remarks=None) -> dict:
     rows = _check_rows(ctx, pl)
     note = inputs.text(remarks, "Comment", 500)
     now = core.now()
+    from . import weekly
+    weekly.on_final(ctx, pl)                                       # the weekly bills on the list are approved with it; they are paid as bills, not as advances
+    rows = db.rows(ctx.conn, "SELECT * FROM lb_payment_rows WHERE list_id=? ORDER BY line_no", (pl["id"],))
     for r in rows:
         amount = pr.payable(r["actual_amount"], r["hold"])
-        if amount <= 0:
+        if amount <= 0 or r["bill_id"]:
             continue
         aid = db.new_id()
         ctx.conn.execute("""INSERT INTO lb_advances(id, company_id, site_id, wo_id, vendor_id, kind, reference, list_id, reason, amount, status, requested_by, requested_at, decided_by, decided_at)
@@ -329,12 +368,15 @@ def final_approve(ctx: Ctx, list_id, remarks=None) -> dict:
 # ------------------------------------------------------------------ reading lists
 def _row_out(ctx: Ctx, pl: dict, r: dict, today: dt.date) -> dict:
     f = _wo_facts(ctx, r["wo_id"])
+    if r["bill_id"]:
+        from . import weekly
+        return weekly.row_out(ctx, pl, r, f)
     ex = exposure(ctx, r["wo_id"], pl["id"] if pl["status"] != pr.APPROVED else None)
     adv = db.row(ctx.conn, "SELECT status, paid_amount, pay_date, pay_ref FROM lb_advances WHERE id=?", (r["advance_id"],)) if r["advance_id"] else None
     since = ex["last_bill"] or f["start_date"]                    # from the last approved RA bill, or the start of the work order if there is none yet
     weeks = pr.weeks_since(dt.date.fromisoformat(since) if since else None, today)
     pct = pr.paid_pct(ex["paid"], f["value"])
-    return {"id": r["id"], "line_no": r["line_no"], "wo_id": r["wo_id"], "number": f["number"], "vendor_id": r["vendor_id"], "vendor": f["vendor"], "vendor_code": f["vendor_code"],
+    return {"id": r["id"], "kind": "advance", "line_no": r["line_no"], "wo_id": r["wo_id"], "number": f["number"], "vendor_id": r["vendor_id"], "vendor": f["vendor"], "vendor_code": f["vendor_code"],
             "work_head": f["work_head"], "man_days": float(r["man_days"]), "persons": float(r["persons"]), "rate_per_person": float(r["rate_per_person"]),
             "recommended_amount": float(r["recommended_amount"]), "actual_amount": float(r["actual_amount"]), "remarks": r["remarks"], "hold": bool(r["hold"]), "hold_reason": r["hold_reason"],
             "payable": float(pr.payable(r["actual_amount"], r["hold"])), "payment_ref": r["payment_ref"],
@@ -375,6 +417,9 @@ def get_list(ctx: Ctx, list_id) -> dict:
     out = _summary(ctx, pl, sites)
     today = core.today()
     out["rows"] = [_row_out(ctx, pl, r, today) for r in db.rows(ctx.conn, "SELECT * FROM lb_payment_rows WHERE list_id=? ORDER BY line_no", (pl["id"],))]
+    out["advance_total"] = sum(r["payable"] for r in out["rows"] if r["kind"] == "advance")
+    out["bill_total"] = sum(r["payable"] for r in out["rows"] if r["kind"] == "bill")
+    out["list_total"] = out["advance_total"] + out["bill_total"]          # bill rows are read from their bills, so the total is worked out here
     out["working_days"] = pl["working_days"]
     out["last_remarks"] = pl["last_remarks"]
     out["unapproved_days"] = _man_days(ctx, pl["site_id"], dt.date.fromisoformat(pl["period_to"]))[1] if pl["status"] == pr.DRAFT else []

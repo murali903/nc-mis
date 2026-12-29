@@ -14,6 +14,7 @@ NOT_MONEY = {
     "validity_months",       # months, not rupees
     "bill_id", "locked_by_bill_id",     # a link to a bill, no amount
     "advance_id",            # a link from a payment row to its advance, no amount
+    "weekly_billing",        # a yes/no flag on the work order: billed every week from the daily labour reports
 }
 
 

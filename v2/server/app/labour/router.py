@@ -14,7 +14,7 @@ from fastapi.responses import Response
 
 from .. import db
 from ..core import NotFound
-from . import access, attendance, bills, dlr, home, inbox, masters, payments, wo_revisions, pdf, register as reg, reminders, sheets, tally, team, vendors, whatsapp, work_orders
+from . import access, attendance, bills, dlr, home, inbox, masters, payments, wo_revisions, pdf, register as reg, reminders, sheets, tally, team, vendors, weekly, whatsapp, work_orders
 
 PREFIX = "/api/labour"
 
@@ -179,6 +179,7 @@ def register(app: FastAPI, app_read, app_write) -> None:
         "revision-approve": lambda ctx, wo_id, d: wo_revisions.approve(ctx, wo_id, d.get("remarks")),
         "revision-return": lambda ctx, wo_id, d: wo_revisions.send_back(ctx, wo_id, d.get("remarks")),
         "revision-discard": lambda ctx, wo_id, d: wo_revisions.discard(ctx, wo_id),
+        "weekly-billing": lambda ctx, wo_id, d: weekly.set_weekly(ctx, wo_id, d),
     }
 
     @app.post(PREFIX + "/work-orders/{wo_id}/{action}")
@@ -187,6 +188,10 @@ def register(app: FastAPI, app_read, app_write) -> None:
         if not act:
             raise NotFound("Unknown action")
         return write(request, lambda ctx: act(ctx, wo_id, data))
+
+    @app.get(PREFIX + "/work-orders/{wo_id}/weekly")
+    def labour_work_order_weekly(wo_id: str, request: Request):
+        return read(request, lambda ctx: weekly.statement(ctx, wo_id))
 
     @app.put(PREFIX + "/work-orders/{wo_id}/revision")
     def labour_work_order_revision(wo_id: str, request: Request, data: dict = Body(...)):

@@ -128,6 +128,8 @@ def _actions(ctx: Ctx, a: scope.Access, wo: dict, value: Decimal, lim: routing.L
                 pass
     if ws.can_assign_engineers(wo["status"]) and a.can(scope.WO_ASSIGN, site):
         out.append("assign_engineers")
+    if wo["status"] == ws.ACTIVE and a.can(scope.WO_SUBMIT, site):
+        out.append("weekly_billing")                              # switch weekly billing from the daily labour reports on or off
     if a.can(scope.WO_SUBMIT, site) and wo["status"] in (ws.PENDING, ws.ACTIVE) or (wo["status"] == ws.DRAFT and wo["number"] and a.can(scope.WO_SUBMIT, site)):
         out.append("cancel")
     return out
@@ -148,6 +150,7 @@ def _summary(ctx: Ctx, wo: dict, rev: dict, sites: dict, heads: dict, vendors: d
             "work_head_id": wo["work_head_id"], "work_head": heads[wo["work_head_id"]], "vendor_id": v["id"], "vendor": v["name"], "vendor_code": v["code"],
             "wo_date": wo["wo_date"], "start_date": wo["start_date"], "expiry_date": rev["expiry_date"],
             "days_to_expiry": ws.days_to_expiry(expiry, core.today()) if wo["status"] == ws.ACTIVE else None,
+            "weekly_billing": bool(wo.get("weekly_billing")),
             "value": float(rev["value"]), "waiting_on": wo["waiting_on"], "waiting_on_name": _name(ctx, wo["waiting_on"]),
             "created_by_name": _name(ctx, wo["created_by"]), "updated_at": wo["updated_at"]}
 
@@ -416,6 +419,8 @@ def create_draft(ctx: Ctx, data: dict) -> dict:
                      (wid, ctx.company_id, wo["site_id"], wo["work_head_id"], wo["vendor_id"], wo["wo_date"], wo["start_date"], wo["in_charge_id"], '["%s"]' % ctx.id, ctx.id, now, now))
     ctx.conn.execute("INSERT INTO lb_wo_revisions(id, wo_id, revision_no, status, created_at) VALUES (?,?,0,'draft',?)", (rid, wid, now))
     _save_revision(ctx, rid, wo, rev, items)
+    if inputs.flag(data.get("weekly_billing")):
+        ctx.conn.execute("UPDATE lb_work_orders SET weekly_billing=1 WHERE id=?", (wid,))
     core.log(ctx.conn, ENTITY, wid, ctx.id, "Draft created")
     core.emit(ctx, "labour.wo.drafted", ENTITY, wid, ctx.id, ctx.company_id, site_id=site_id)
     return _detail(ctx, a, _wo(ctx, wid))
@@ -450,6 +455,8 @@ def update_draft(ctx: Ctx, wo_id: str, data: dict) -> dict:
     ctx.conn.execute("UPDATE lb_work_orders SET work_head_id=?, vendor_id=?, wo_date=?, start_date=?, in_charge_id=?, updated_at=? WHERE id=?",
                      (wo["work_head_id"], wo["vendor_id"], wo["wo_date"], wo["start_date"], wo["in_charge_id"], core.now(), cur["id"]))
     new_value = _save_revision(ctx, cur_rev["id"], wo, rev, items)
+    if "weekly_billing" in data:
+        ctx.conn.execute("UPDATE lb_work_orders SET weekly_billing=? WHERE id=?", (1 if inputs.flag(data["weekly_billing"]) else 0, cur["id"]))
     core.add_involved(ctx.conn, "lb_work_orders", cur["id"], ctx.id)
     old_value = Decimal(str(cur_rev["value"]))
     changed = "Value Rs. %s, was Rs. %s" % (core.inr(new_value), core.inr(old_value)) if new_value != old_value else None
@@ -494,6 +501,8 @@ def _complete(ctx: Ctx, wo: dict, rev: dict, items: list[dict]) -> None:
         if value is None or value == "":
             raise RuleError("%s is required" % label)
     ws.check_items(items)
+    if wo.get("weekly_billing") and not any(i["basis"] == ws.NMR for i in items):
+        raise RuleError("Weekly billing is for daily-wage labour: add a manpower item, or switch weekly billing off")
     wh = db.row(ctx.conn, "SELECT status FROM lb_work_heads WHERE id=?", (wo["work_head_id"],))
     if wh["status"] != "active":
         raise RuleError("This work head is closed: no new work order can be raised on it")

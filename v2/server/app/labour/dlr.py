@@ -275,6 +275,9 @@ def decide_revision(ctx: Ctx, revision_id, approve: bool, remarks=None) -> dict:
     reads_dlr = acc.for_member(ctx, r["entered_by"]).can(scope.DLR_VIEW, r["site_id"])          # a Site Engineer reads the outcome on his entry screen
     core.notify(ctx.conn, [r["entered_by"]], "Your revision of the labour report for %s on %s was %s" % (site["code"], r["day"], "approved" if approve else "returned: " + remarks),
                 "#/labour/%s/%s/%s" % ("dlr" if reads_dlr else "entry", r["site_id"], r["day"]), skip=ctx.id)
+    if approve and e["engineer_id"] != r["entered_by"]:            # someone else changed this engineer's entry: he is told too
+        core.notify(ctx.conn, [e["engineer_id"]], "Your labour entry for %s on %s was revised by %s and the change is approved" % (site["code"], inputs.nice_date(r["day"]), att._name(ctx, r["entered_by"]) or "your manager"),
+                    "#/labour/entry/%s/%s" % (r["site_id"], r["day"]), skip=ctx.id)
     if not _is_confirmer(ctx, e["engineer_id"]):
         core.notify(ctx.conn, above(ctx, e["engineer_id"])[:1], "%s %s a revision of the labour report for %s on %s" % (ctx.me.name, "approved" if approve else "returned", site["code"], r["day"]),
                     "#/labour/dlr/%s/%s" % (r["site_id"], r["day"]), skip=ctx.id)

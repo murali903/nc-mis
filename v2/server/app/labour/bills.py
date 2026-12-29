@@ -283,6 +283,29 @@ def create(ctx: Ctx, data: dict) -> dict:
     return get_bill(ctx, bid)
 
 
+def open_list(ctx: Ctx, b: dict) -> dict | None:
+    """The weekly payment list this bill was made with, while that list is not finally approved. Such a bill is
+    submitted, certified and approved by the list's own approvals, never one by one."""
+    if not b.get("list_id"):
+        return None
+    pl = db.row(ctx.conn, "SELECT id, number, status FROM lb_payment_lists WHERE id=?", (b["list_id"],))
+    return pl if pl and pl["status"] != "approved" else None
+
+
+def _not_with_a_list(ctx: Ctx, b: dict, via_list: bool) -> None:
+    pl = None if via_list else open_list(ctx, b)
+    if pl:
+        raise RuleError("This bill is part of weekly payment list %s and is approved with it. Open the list." % pl["number"])
+
+
+def is_dlr_only(ctx: Ctx, b: dict, wo: dict) -> bool:
+    """A bill of a weekly-billed work order that carries nothing measured: only daily wage and overtime from the daily labour
+    reports (and debits). The reports are its measurement, so no measurement sheet is asked for."""
+    if not wo.get("weekly_billing"):
+        return False
+    return not db.row(ctx.conn, "SELECT 1 FROM lb_bill_lines WHERE bill_id=? AND quantity<>0 AND (part IN ('b', 'c') OR basis='prw') LIMIT 1", (b["id"],))
+
+
 def _editable(ctx: Ctx, bill_id, what: str = "change this bill") -> tuple[scope.Access, dict]:
     b = _bill(ctx, bill_id)
     a = acc.load(ctx)
@@ -377,6 +400,7 @@ def signed_quantity(v) -> Decimal:
 def delete_draft(ctx: Ctx, bill_id) -> dict:
     """Removes a draft that was never submitted. Its measurement sheets go with it."""
     a, b = _editable(ctx, bill_id, "delete a draft bill")
+    _not_with_a_list(ctx, b, False)
     if b["submitted_at"]:
         raise RuleError("This bill was submitted once, so it is kept. Correct it and submit it again.")
     for s in db.rows(ctx.conn, "SELECT stored_name FROM lb_bill_sheets WHERE bill_id=?", (b["id"],)):
@@ -461,7 +485,7 @@ def _check_complete(ctx: Ctx, b: dict) -> dict:
     v = _vendor(ctx, b["vendor_id"])
     if v["gst_registered"] and not (b["vendor_invoice_no"] and b["vendor_invoice_date"]):
         raise RuleError("%s is GST registered: the vendor's invoice number and date are required" % v["name"])
-    if not db.row(ctx.conn, "SELECT 1 FROM lb_bill_sheets WHERE bill_id=? LIMIT 1", (b["id"],)):
+    if not is_dlr_only(ctx, b, wo) and not db.row(ctx.conn, "SELECT 1 FROM lb_bill_sheets WHERE bill_id=? LIMIT 1", (b["id"],)):
         raise RuleError("Attach the measurement book: at least one sheet is needed")
     if b["is_final"]:
         _check_final(ctx, wo)
@@ -490,8 +514,9 @@ def _check_complete(ctx: Ctx, b: dict) -> dict:
     return _figures(ctx, b)
 
 
-def submit(ctx: Ctx, bill_id) -> dict:
+def submit(ctx: Ctx, bill_id, via_list: bool = False) -> dict:
     a, b = _editable(ctx, bill_id, "submit RA bills")
+    _not_with_a_list(ctx, b, via_list)
     _rebuild(ctx, b)
     b = _bill(ctx, b["id"])
     f = _check_complete(ctx, b)
@@ -503,8 +528,9 @@ def submit(ctx: Ctx, bill_id) -> dict:
     return get_bill(ctx, b["id"])
 
 
-def certify(ctx: Ctx, bill_id) -> dict:
+def certify(ctx: Ctx, bill_id, via_list: bool = False) -> dict:
     b = _bill(ctx, bill_id)
+    _not_with_a_list(ctx, b, via_list)
     acc.need(acc.load(ctx), scope.BILL_CERTIFY, b["site_id"], "certify RA bills")
     _open_site(ctx, b["site_id"])
     if b["status"] != br.SUBMITTED:
@@ -521,6 +547,7 @@ def certify(ctx: Ctx, bill_id) -> dict:
 def send_back(ctx: Ctx, bill_id, remarks) -> dict:
     """The PM (at "submitted") or the Managing Partner (at "certified") returns the bill to the QS with a comment."""
     b = _bill(ctx, bill_id)
+    _not_with_a_list(ctx, b, False)
     a = acc.load(ctx)
     acc.need(a, scope.PAY_VIEW, b["site_id"], "see RA bills")
     ok = (b["status"] == br.SUBMITTED and a.can(scope.BILL_CERTIFY, b["site_id"])) or (b["status"] == br.CERTIFIED and a.can(scope.PAY_FINAL, b["site_id"]))
@@ -537,9 +564,10 @@ def send_back(ctx: Ctx, bill_id, remarks) -> dict:
     return get_bill(ctx, b["id"])
 
 
-def approve(ctx: Ctx, bill_id) -> dict:
+def approve(ctx: Ctx, bill_id, via_list: bool = False) -> dict:
     """Final approval. The figures are fixed, advances are recovered, SD is retained, billed daily-wage entries are locked."""
     b = _bill(ctx, bill_id)
+    _not_with_a_list(ctx, b, via_list)
     acc.need(acc.load(ctx), scope.PAY_FINAL, b["site_id"], "approve RA bills")
     _open_site(ctx, b["site_id"])
     if b["status"] != br.CERTIFIED:
@@ -665,10 +693,16 @@ def get_bill(ctx: Ctx, bill_id) -> dict:
                approved_by_name=_name(ctx, b["approved_by"]), approved_at=b["approved_at"], gst_registered=bool(_vendor(ctx, b["vendor_id"])["gst_registered"]),
                sheets=_sheets(ctx, b["id"]), debit_categories=[[k, v] for k, v in br.DEBIT_CATEGORIES.items()], today=core.today().isoformat())
     prep, site = a.can(scope.BILL_PREPARE, b["site_id"]), b["site_id"]
+    pl = open_list(ctx, b)
+    out["weekly_list"] = {"id": pl["id"], "number": pl["number"]} if pl else None
+    out["dlr_only"] = is_dlr_only(ctx, b, wo)
     out["can"] = {"edit": b["status"] == br.DRAFT and prep, "submit": b["status"] == br.DRAFT and prep, "delete": b["status"] == br.DRAFT and prep and not b["submitted_at"],
                   "certify": b["status"] == br.SUBMITTED and a.can(scope.BILL_CERTIFY, site), "approve": b["status"] == br.CERTIFIED and a.can(scope.PAY_FINAL, site),
                   "return": (b["status"] == br.SUBMITTED and a.can(scope.BILL_CERTIFY, site)) or (b["status"] == br.CERTIFIED and a.can(scope.PAY_FINAL, site)),
                   "mark_paid": b["status"] == br.APPROVED and a.can(scope.PAY_MARK_PAID) and _d(b["net_payable"]) - _d(b["paid_amount"]) > 0}
+    if pl:                                                      # inside an open weekly payment list: every step is taken on the list
+        for k in ("submit", "delete", "certify", "approve", "return"):
+            out["can"][k] = False
     out["history"] = [{"at": r["at"], "actor": _name(ctx, r["actor_id"]) or "System", "action": r["action"], "remarks": r["remarks"]}
                       for r in db.rows(ctx.conn, "SELECT at, actor_id, action, remarks FROM timeline WHERE entity_type='lb_bill' AND entity_id=? ORDER BY id", (b["id"],))]
     return out
@@ -781,7 +815,7 @@ def waiting(ctx: Ctx) -> list[dict]:
     out = []
     for b in db.rows(ctx.conn, "SELECT * FROM lb_bills WHERE company_id=? AND status IN ('submitted', 'certified') ORDER BY updated_at", (ctx.company_id,)):
         mine = (b["status"] == br.SUBMITTED and a.sees_project(b["site_id"]) and a.can(scope.BILL_CERTIFY, b["site_id"])) or (b["status"] == br.CERTIFIED and a.can(scope.PAY_FINAL, b["site_id"]))
-        if mine:
+        if mine and not open_list(ctx, b):                      # a bill inside a weekly payment list is decided with the list
             f, v = _figures(ctx, b, strict=False), _vendor(ctx, b["vendor_id"])
             out.append({"kind": "RA bill", "number": b["number"], "what": "%s, %s to %s" % (v["name"], inputs.nice_date(b["period_from"]), inputs.nice_date(b["period_to"])), "who": _name(ctx, b["submitted_by"]) or "",
                         "value": float(f["net_payable"]), "href": _link(b["id"])})

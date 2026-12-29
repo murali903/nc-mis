@@ -185,17 +185,29 @@ def payment_list_pdf(ctx: Ctx, list_id) -> tuple[bytes, str]:
                                                  ("Period", "%s to %s" % (fdate(d["period_from"]), fdate(d["period_to"])))], W / 2 - 2 * mm),
                            pdfdocs._box("Approved", [("Prepared by", d["created_by_name"] or ""), ("Project manager", "%s, %s" % (d["pm_approved_by_name"] or "", pdfdocs.fdatetime(d["pm_approved_at"]))),
                                                      ("Final approval", "%s, %s" % (d["approved_by_name"] or "", pdfdocs.fdatetime(d["approved_at"])))], W / 2 - 2 * mm)), Spacer(1, 3 * mm)]
-    rows = []
+    rows, bill_rows = [], []
     for r in d["rows"]:
         b = bank.get(r["vendor_id"]) or {}
         pay_to = "\n".join(x for x in (b.get("bank_account_name"), b.get("bank_account_no"), " ".join(x for x in (b.get("bank_ifsc"), b.get("bank_name")) if x)) if x) if with_bank else ""
-        rows.append([r["payment_ref"], "%s\n%s · %s" % (r["vendor"], r["work_head"], r["number"]), num(r["man_days"]), inr(r["recommended_amount"]),
-                     "On hold" if r["hold"] else inr(r["payable"]), (pay_to or ("Bank details not set" if with_bank else "")) + ("\n" + (r["hold_reason"] or r["remarks"]) if (r["hold_reason"] or r["remarks"]) else "")])
+        tail = (pay_to or ("Bank details not set" if with_bank else "")) + ("\n" + (r["hold_reason"] or r["remarks"]) if (r["hold_reason"] or r["remarks"]) else "")
+        who = "%s\n%s · %s" % (r["vendor"], r["work_head"], r["number"])
+        if r.get("kind") == "bill":
+            bill_rows.append([r["bill_number"], who, num(r["man_days"]) + (" + %s h" % num(r["ot_hours"]) if r["ot_hours"] else ""), inr(r["gross_amount"]),
+                              "On hold" if r["hold"] else inr(r["payable"]), tail])
+        else:
+            rows.append([r["payment_ref"], who, num(r["man_days"]), inr(r["recommended_amount"]), "On hold" if r["hold"] else inr(r["payable"]), tail])
     last = "Pay to / remarks" if with_bank else "Remarks"
-    story += [pdfdocs._table([("Payment ref", False), ("Vendor and work order", False), ("Man-days", True), ("Recommended (Rs.)", True), ("To pay (Rs.)", True), (last, False)], rows,
-                             [28 * mm, 46 * mm, 16 * mm, 24 * mm, 24 * mm, W - 138 * mm]), Spacer(1, 2 * mm),
-              P("Total to pay: Rs. %s" % inr(d["list_total"]), "bold"), P("In words: " + rupees_in_words(d["list_total"]), "body"), Spacer(1, 2 * mm),
-              P("Every amount on this list is an advance against the vendor's work order and is recovered from its bills. Quote the payment reference in the bank narration.", "small")]
+    widths = [28 * mm, 46 * mm, 16 * mm, 24 * mm, 24 * mm, W - 138 * mm]
+    if rows:
+        story += [P("ADVANCES", "label"), pdfdocs._table([("Payment ref", False), ("Vendor and work order", False), ("Man-days", True), ("Recommended (Rs.)", True), ("To pay (Rs.)", True), (last, False)], rows, widths),
+                  P("Advances: Rs. %s" % inr(d["advance_total"]), "body"), Spacer(1, 3 * mm)]
+    if bill_rows:
+        story += [P("WEEKLY BILLS OF DAILY-WAGE VENDORS", "label"),
+                  pdfdocs._table([("Bill", False), ("Vendor and work order", False), ("Daily wage", True), ("Bill value (Rs.)", True), ("To pay (Rs.)", True), (last, False)], bill_rows, widths),
+                  P("Weekly bills: Rs. %s" % inr(d["bill_total"]), "body"), Spacer(1, 3 * mm)]
+    story += [P("Total to pay: Rs. %s" % inr(d["list_total"]), "bold"), P("In words: " + rupees_in_words(d["list_total"]), "body"), Spacer(1, 2 * mm),
+              P("An advance is paid against the vendor's work order and is recovered from its bills. A weekly bill is the net payable of the bill named, after security deposit, TDS and recoveries. "
+                "Quote the payment reference or the bill number in the bank narration.", "small")]
     return pdfdocs._build("Weekly payment list " + d["number"], story, pdfdocs._stamp()), "Payment-list-" + d["number"].replace("/", "-")
 
 
@@ -213,20 +225,23 @@ def payment_list_xlsx(ctx: Ctx, list_id) -> tuple[bytes, str]:
     head = ["Payment ref", "Vendor code", "Vendor", "Work order", "Work head", "Man-days", "Persons", "Rate per person", "Recommended", "To pay", "Hold", "Remarks"]
     if with_bank:
         head += ["Account holder", "Account number", "IFSC", "Bank"]
+    head.append("Type")                                           # last, so the columns Accounts already uses stay where they were
     sh.append(head)
     for c in sh[5]:
         c.font = Font(bold=True)
     for r in d["rows"]:
-        line = [r["payment_ref"], r["vendor_code"], r["vendor"], r["number"], r["work_head"], r["man_days"], r["persons"], r["rate_per_person"], r["recommended_amount"], r["payable"],
-                "Hold" if r["hold"] else "", r["hold_reason"] or r["remarks"] or ""]
+        is_bill = r.get("kind") == "bill"                         # a weekly bill: the reference is the bill number, the amount its net payable
+        line = [r["payment_ref"], r["vendor_code"], r["vendor"], r["number"], r["work_head"], r["man_days"], "" if is_bill else r["persons"], "" if is_bill else r["rate_per_person"],
+                r["recommended_amount"], r["payable"], "Hold" if r["hold"] else "", r["hold_reason"] or r["remarks"] or ""]
         if with_bank:
             b = bank.get(r["vendor_id"]) or {}
             line += [b.get("bank_account_name") or "", b.get("bank_account_no") or "", b.get("bank_ifsc") or "", b.get("bank_name") or ""]
+        line.append("Weekly bill" if is_bill else "Advance")
         sh.append(line)
     sh.append(["Total", "", "", "", "", "", "", "", "", d["list_total"]])
     for c in sh[sh.max_row]:
         c.font = Font(bold=True)
-    for col, w in zip("ABCDEFGHIJKLMNOP", (20, 12, 28, 16, 18, 10, 9, 14, 14, 14, 8, 30, 24, 20, 14, 22)):
+    for col, w in zip("ABCDEFGHIJKLMNOPQ", (20, 12, 28, 16, 18, 10, 9, 14, 14, 14, 8, 30, 24, 20, 14, 22, 12)):
         sh.column_dimensions[col].width = w
     buf = io.BytesIO()
     wb.save(buf)

@@ -229,7 +229,7 @@ class Lists(Case):
         blob, name = pdf.payment_list_xlsx(self.as_("acc"), self.pl["id"])
         rows = [[c.value for c in r] for r in load_workbook(io.BytesIO(blob)).active.iter_rows()]
         self.assertEqual((name, rows[4][0], rows[5][0], rows[5][9], rows[5][13], rows[-1][9]), ("Payment-list-WP-CIF-0001", "Payment ref", "WP/CIF/0001-01", 7500, "123456789012", 7500))
-        self.assertEqual(len([[c.value for c in r] for r in load_workbook(io.BytesIO(pdf.payment_list_xlsx(self.as_("qs"), self.pl["id"])[0])).active.iter_rows()][4]), 12)
+        self.assertEqual(len([[c.value for c in r] for r in load_workbook(io.BytesIO(pdf.payment_list_xlsx(self.as_("qs"), self.pl["id"])[0])).active.iter_rows()][4]), 13)          # the twelve columns and "Type": no bank columns
 
     def test_site_engineers_and_outsiders_get_nothing(self):
         for who in ("se1", "se2", "out"):

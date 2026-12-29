@@ -162,6 +162,8 @@ async function one({ id }) {
           b.paid_amount ? h('span', { class: 'muted' }, 'Paid ' + inr(b.paid_amount) + (b.pay_ref ? ' · ' + fdate(b.pay_date) + ' · ' + b.pay_ref : '')) : null),
         h('div', { class: 'muted small', style: 'margin-top:8px' }, 'Prepared by ' + (b.created_by_name || '') + (b.certified_by_name ? ' · Certified: ' + b.certified_by_name + ', ' + fdatetime(b.certified_at) : '')
           + (b.approved_by_name ? ' · Approved: ' + b.approved_by_name + ', ' + fdatetime(b.approved_at) : ''))),
+      b.weekly_list ? h('div', { class: 'callout info' }, icon('info'), h('div', null, h('b', null, 'Part of weekly payment list ', h('a', { href: '#/labour/payments/' + b.weekly_list.id }, b.weekly_list.number), '. '),
+        'It is submitted, certified and approved with the list.' + (b.dlr_only ? ' It is made from the daily labour reports, so no measurement sheet is needed.' : ' A measured quantity or an extra item is on it, so it needs a measurement sheet.'))) : null,
       b.last_remarks && b.status === 'draft' ? h('div', { class: 'callout bad' }, icon('alert'), h('div', null, h('b', null, 'Returned: '), b.last_remarks)) : null,
       c.problem ? h('div', { class: 'callout bad' }, icon('alert'), h('div', null, c.problem)) : null,
       section('Bill', h('div', { class: 'form-grid' }, field('Bill date', docDate, { required: true }), field('Period to', periodTo, { required: true, hint: 'From ' + fdate(b.period_from) + '.' }),

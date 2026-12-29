@@ -3,6 +3,7 @@ import { h, mount, GET, POST, PUT, DEL, run, toast, icon, inr, num, fdate, sessi
   askRemarks, confirmBox, timelineView } from '../lib.js';
 import { ledgerCard } from './pages-pay.js';
 import { billsCard } from './pages-bills.js';
+import { L } from './state.js';
 
 // 'new' is listed before ':id' so it is not taken for an id
 export const woRoutes = [['/labour/work-orders', list], ['/labour/work-orders/new', form], ['/labour/work-orders/:id', one], ['/labour/work-orders/:id/edit', form],
@@ -61,6 +62,12 @@ async function one({ id }) {
       } }, 'Take over') : null,
       act('revise') ? h('a', { class: 'btn', href: reviseHref(w) }, icon('edit', 15), 'Revise') : null,
       act('assign_engineers') ? h('button', { class: 'btn', onclick: () => engineersDialog(w, draw) }, icon('users', 15), 'Site engineers') : null,
+      act('weekly_billing') ? h('button', { class: 'btn', onclick: async () => {
+        const on = !w.weekly_billing;
+        if (await confirmBox({ title: on ? 'Bill ' + w.vendor + ' every week?' : 'Stop weekly billing?', confirm: on ? 'Switch on' : 'Switch off',
+          text: on ? 'From the next weekly payment list, this work order gets a bill for the daily-wage man-days and overtime in the approved daily labour reports, in place of a weekly advance.'
+            : 'From the next weekly payment list, this work order gets a weekly advance again. Bills are then raised by hand.' })) post('weekly-billing', { on }, on ? 'Weekly billing is on' : 'Weekly billing is off');
+      } }, w.weekly_billing ? 'Stop weekly billing' : 'Bill weekly from DLR') : null,
       act('attach_provisional') ? h('button', { class: 'btn', onclick: async () => {
         if (await confirmBox({ title: 'Attach provisional entries?', text: w.provisional_entries + ' labour entr' + (w.provisional_entries === 1 ? 'y was' : 'ies were') + ' recorded for this vendor before the work order was approved. Attaching makes them count like any other attendance.', confirm: 'Attach' })) {
           run(null, async () => { await POST('/labour/work-orders/' + w.id + '/attach-provisional', {}); draw(await GET('/labour/work-orders/' + w.id)); }, 'Attached');
@@ -97,20 +104,44 @@ async function one({ id }) {
         ['Project manager in charge', w.in_charge_name], ['Expected deployment strength', w.expected_strength != null ? w.expected_strength + ' workers' : null],
         money(w) && w.weekly_advance_per_person != null ? ['Weekly advance per person', inr(w.weekly_advance_per_person)] : null,
         money(w) && w.sd_pct != null ? ['Security deposit', num(w.sd_pct) + '%'] : null,
+        w.weekly_billing ? ['Billing', 'Every week, from the daily labour reports'] : null,
         money(w) ? ['Work order value', h('strong', null, inr(w.value))] : null, ['Notes', w.terms],
         w.gst ? ['Company GSTIN', w.gst.company_gstin || 'Not set'] : null, w.gst ? ['Vendor GSTIN', w.gst.vendor_gstin || 'Not set'] : null,
         ['Raised by', w.created_by_name], ['Submitted by', w.submitted_by_name], [w.approver && w.approver.pending ? 'To be approved by' : 'Approved by', w.approver ? w.approver.name + ', ' + w.approver.designation : null]])),
       section('Items', w.items.length ? listTable({ columns: itemCols, rows: w.items, searchKeys: [] }) : empty('No items yet', 'Add piece rate or manpower items before submitting.')),
       section('Site engineers', h('p', { class: 'muted' }, 'They enter the daily labour count for this work order, each for their own area.'),
         w.engineers.length ? h('div', { class: 'chips' }, w.engineers.map((e) => h('span', { class: 'chip' }, e.name))) : h('p', { class: 'muted' }, 'Nobody assigned yet.')),
-      revisionHistory(w), billsBox, ledgerBox, section('History', timelineView(w.history)));
+      revisionHistory(w), weekBox, billsBox, ledgerBox, section('History', timelineView(w.history)));
     const fillLedger = () => ledgerCard(w, fillLedger).then((c) => mount(ledgerBox, c)).catch(() => {});
-    const fillBills = () => billsCard(w, () => { fillBills(); fillLedger(); }).then((c) => mount(billsBox, c)).catch(() => {});
-    if (w.number && (w.status === 'active' || w.status === 'closed')) { fillLedger(); fillBills(); }
+    const fillWeeks = () => weekCard(w).then((c) => mount(weekBox, c)).catch(() => {});
+    const fillBills = () => billsCard(w, () => { fillBills(); fillLedger(); fillWeeks(); }).then((c) => mount(billsBox, c)).catch(() => {});
+    if (w.number && (w.status === 'active' || w.status === 'closed')) { fillLedger(); fillBills(); fillWeeks(); }
   };
-  const ledgerBox = h('div'), billsBox = h('div');
+  const ledgerBox = h('div'), billsBox = h('div'), weekBox = h('div');
   draw(await GET('/labour/work-orders/' + id));
   return view;
+}
+
+// Week by week: labour from the approved daily labour reports, what was billed and advanced, what is paid and what is still to pay.
+async function weekCard(w) {
+  if (!(L.status.can && L.status.can.pay)) return null;
+  let d;
+  try { d = await GET('/labour/work-orders/' + w.id + '/weekly'); } catch (e) { return null; }
+  if (!d.weeks.length) return null;
+  const t = d.totals;
+  const docs = (x) => [x.bills.map((b) => h('div', null, h('a', { href: '#/labour/bills/' + b.id }, b.number), b.status === 'approved' ? null : h('span', { class: 'muted small' }, ' ' + b.status_name))),
+    x.advances.map((a) => h('div', { class: 'muted small' }, a.reference))];
+  return section('Week by week',
+    h('p', { class: 'muted' }, (d.weekly_billing ? 'Billed every week from the daily labour reports. ' : '') + 'Billed ' + inr(t.gross_amount) + ' · advanced ' + inr(t.amount) + ' · paid ' + inr(t.paid_amount) + ' · still to pay ' + inr(t.payables_total)),
+    h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+      h('thead', null, h('tr', null, h('th', null, 'Week'), h('th', { class: 'num' }, 'Man-days'), h('th', { class: 'num' }, 'Daily wage'), h('th', { class: 'num' }, 'Overtime (h)'),
+        h('th', null, 'Bill or advance'), h('th', { class: 'num' }, 'Bill value'), h('th', { class: 'num' }, 'Net payable'), h('th', { class: 'num' }, 'Advance'), h('th', { class: 'num' }, 'Paid'), h('th', { class: 'num' }, 'To pay'))),
+      h('tbody', null, d.weeks.map((x) => h('tr', null,
+        h('td', null, fdate(x.week_from) + ' to ' + fdate(x.week_to), x.days_open ? h('div', { class: 'small', style: 'color:#8a5a00' }, x.days_open + (x.days_open === 1 ? ' day' : ' days') + ' not approved yet') : null),
+        h('td', { class: 'num' }, num(x.man_days)), h('td', { class: 'num' }, num(x.nmr_man_days)), h('td', { class: 'num' }, num(x.ot_hours)), h('td', null, docs(x)),
+        h('td', { class: 'num' }, x.gross_amount ? inr(x.gross_amount) : ''), h('td', { class: 'num' }, x.net_payable ? inr(x.net_payable) : ''), h('td', { class: 'num' }, x.amount ? inr(x.amount) : ''),
+        h('td', { class: 'num' }, x.paid_amount ? inr(x.paid_amount) : ''), h('td', { class: 'num' }, x.payables_total ? h('strong', null, inr(x.payables_total)) : '')))))),
+    h('p', { class: 'muted small', style: 'margin-top:8px' }, 'Man-days are from approved daily labour reports. A bill is shown in the week its period ends; an advance in the week of its payment list.'));
 }
 
 // The PDF is fetched with the sign-in header and opened from memory, so no token ever goes into an address.
@@ -167,6 +198,8 @@ async function form({ id }) {
     const advance = h('input', { type: 'number', min: 0, step: 'any', value: src && src.weekly_advance_per_person != null ? src.weekly_advance_per_person : '' });
     const sd = h('input', { type: 'number', min: 0, max: 100, step: 'any', value: src && src.sd_pct != null ? src.sd_pct : o.default_sd_pct });
     const terms = h('textarea', { rows: 4, maxlength: 5000 }, src ? src.terms || '' : '');
+    const weekly = h('input', { type: 'checkbox', checked: !!(cur && cur.weekly_billing), disabled: revising });
+    weekly.addEventListener('change', () => { if (weekly.checked && advance.value === '') advance.value = 0; });
     const reason = h('textarea', { rows: 2, maxlength: 500, placeholder: 'Why the work order is being revised' }, draft ? draft.reason || '' : '');
     const earlier = h('input', { type: 'checkbox', checked: !!(draft && draft.apply_to_earlier) });
     const total = h('strong');
@@ -196,7 +229,7 @@ async function form({ id }) {
         rows.nmr.map((r) => ({ basis: 'nmr', labour_category_id: r.ref.value, quantity: r.qty.value, rate: r.rate.value, hours_per_day: r.hours.value })),
         rows.nmr_ot.map((r) => ({ basis: 'nmr_ot', labour_category_id: r.ref.value, quantity: r.qty.value, rate: r.rate.value })));
       const out = { work_head_id: head.value, vendor_id: vendor.value, wo_date: woDate.value, start_date: start.value, validity_months: months.value, in_charge_id: incharge.value,
-        expected_strength: strength.value, weekly_advance_per_person: advance.value, sd_pct: sd.value, terms: terms.value, items };
+        expected_strength: strength.value, weekly_advance_per_person: advance.value, sd_pct: sd.value, terms: terms.value, weekly_billing: weekly.checked, items };
       if (revising) {
         await PUT('/labour/work-orders/' + cur.id + '/revision', { validity_months: months.value, expected_strength: strength.value, weekly_advance_per_person: advance.value, sd_pct: sd.value,
           terms: terms.value, items, reason: reason.value, apply_to_earlier: earlier.checked });
@@ -221,6 +254,9 @@ async function form({ id }) {
         field('Expected deployment strength', strength, { required: true, hint: 'Workers the vendor commits to keep on site.' }),
         field('Weekly advance per person (Rs.)', advance, { required: true, hint: 'Used to size the weekly payment.' }),
         field('Security deposit (%)', sd, { required: true, hint: 'Held back from every bill.' })),
+        h('div', { class: 'field' }, h('span', null, h('span', { style: 'display:inline-flex;gap:8px;align-items:center' }, weekly, 'Bill this vendor every week from the daily labour reports')),
+          h('small', null, revising ? 'Switched on or off from the work order page, not in a revision.'
+            : 'For daily-wage vendors. Each week\'s payment list then carries a bill for the daily-wage man-days and overtime in the approved reports, in place of a weekly advance. Needs a manpower item.')),
         field('Notes', terms, { hint: 'Terms, scope and other notes. Printed on the work order.' })),
       h('div', { class: 'page-actions', style: 'justify-content:space-between;align-items:center;margin:16px 0' },
         h('div', null, 'Work order value: ', total), h('div', null, h('a', { class: 'btn', href: cur ? href(cur) : '#/labour/work-orders' }, 'Cancel'), ' ', save)));
