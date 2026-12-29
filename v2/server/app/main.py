@@ -364,6 +364,11 @@ def notifications_read(request: Request, data: dict = Body(default={})):
 
 
 # ------------------------------------------------------------------ indents
+@app.get("/api/without-po")
+def without_po(request: Request):
+    return read(request, views.list_without_po)
+
+
 @app.get("/api/indents")
 def indents_list(request: Request):
     return read(request, views.list_indents)

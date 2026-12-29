@@ -751,6 +751,8 @@ class Journey(unittest.TestCase):
         self.refused("proc", "POST", "/indents/%s/add-bill" % i["id"], "choose it", json=self.a_bill("proc", 900, "T-9", "ZZ Traders"))
         d = self.call("proc", "POST", "/indents/%s/add-bill" % i["id"], json={"lp_id": lp["id"]}).json()
         self.assertEqual((d["amount"], d["bills"][0]["lp_number"], month()), (900, lp["number"], before))   # not counted twice
+        row = next(x for x in self.call("proc", "GET", "/without-po").json() if x["id"] == i["id"])
+        self.assertEqual((row["bills"], row["bill_amount"]), (1, 900))
         self.refused("proc", "POST", "/indents/%s/add-bill" % i["id"], "not available", json={"lp_id": lp["id"]})
         self.call("pm", "POST", "/local/%s/reject" % lp["id"], json={"remarks": "no"})
         self.assertIsNone(self.call("proc", "GET", "/indents/" + i["id"]).json()["amount"])

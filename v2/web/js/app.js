@@ -45,6 +45,7 @@ function navItems() {
     ['Work', [
       ['#/', 'Dashboard', 'grid', true], ['#/approvals', 'My approvals', 'usercheck', canAny('indent.approve', 'po.approve'), 'approvals'],
       ['#/indents', 'Indents', 'file', true], ['#/pos', 'Purchase orders', 'cart', po || true],
+      ['#/without-po', 'Without PO', 'file', true],
       ['#/receipts', 'Receipts (GRN)', 'package', true], ['#/local', 'Local purchases', 'bag', true]]],
     ['Procurement', [['#/vendors', 'Vendors', 'store', canAny('vendor.manage', 'po.create', 'po.view_company', 'admin.manage')]]],
     ['Insight', [['#/reports', 'Reports', 'chart', REPORTS()]]],
