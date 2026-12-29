@@ -191,7 +191,8 @@ def _indent_money(ctx: Ctx) -> dict:
         for r in db.rows(ctx.conn, "SELECT indent_id, SUM(total) AS t FROM pos WHERE company_id=? AND indent_id IS NOT NULL "
                                    "AND status IN ('issued','partially_fulfilled','fulfilled','closed') GROUP BY indent_id", (ctx.company_id,)):
             out.setdefault(r["indent_id"], [0, 0])[0] = round(r["t"] or 0, 2)
-        for r in db.rows(ctx.conn, "SELECT indent_id, SUM(amount) AS t FROM indent_bills WHERE company_id=? GROUP BY indent_id", (ctx.company_id,)):
+        for r in db.rows(ctx.conn, "SELECT b.indent_id, SUM(b.amount) AS t FROM indent_bills b LEFT JOIN local_purchases l ON l.id=b.lp_id "
+                                   "WHERE b.company_id=? AND COALESCE(l.status,'')<>'rejected' GROUP BY b.indent_id", (ctx.company_id,)):
             out.setdefault(r["indent_id"], [0, 0])[1] = round(r["t"] or 0, 2)
         return out
     return _memo(ctx, "indent_money", load)
@@ -258,7 +259,7 @@ def indent_actions(ctx: Ctx, i: dict) -> list[str]:
         if any(num(x["dispatched"]) > num(x["dispatch_received"]) for x in ind_svc.items(ctx.conn, i["id"])):
             a.append("receive")
     from . import bills
-    if bills.can_add(ctx, i, any(num(x["dispatched"]) > 0 for x in ind_svc.items(ctx.conn, i["id"]))):
+    if bills.can_add(ctx, i, bills.bought_outside_po(ind_svc.items(ctx.conn, i["id"]))):
         a.append("add_bill")
     return a
 
@@ -283,15 +284,21 @@ def indent_detail(ctx: Ctx, indent_id: str) -> dict:
     out["grns"] = [grn_row(ctx, g) for g in db.rows(ctx.conn, "SELECT * FROM grns WHERE indent_id=? ORDER BY received_at DESC", (indent_id,))]
     out["version"] = i["updated_at"]
     out["documents"] = [d for d in documents(ctx, "indent", indent_id) if not bill_hidden(ctx, d["id"])]
-    bills = db.rows(ctx.conn, "SELECT * FROM indent_bills WHERE indent_id=? ORDER BY bill_date, created_at", (indent_id,))
+    from . import bills as bill_svc
+    bills = db.rows(ctx.conn, "SELECT b.*, l.number AS lp_number FROM indent_bills b LEFT JOIN local_purchases l ON l.id=b.lp_id "
+                              "WHERE b.indent_id=? AND COALESCE(l.status,'')<>'rejected' ORDER BY b.bill_date, b.created_at", (indent_id,))
     out["bills"] = [{"id": b["id"], "vendor_name": b["vendor_name"], "bill_no": b["bill_no"], "bill_date": b["bill_date"],
                      "amount": b["amount"] if rates_visible(ctx) or b["recorded_by"] == ctx.id else None,
                      "recorded_by": name(ctx, b["recorded_by"]), "can_remove": ctx.me.can(model.PO_CLOSE) or b["recorded_by"] == ctx.id,
+                     "lp_id": b["lp_id"], "lp_number": b["lp_number"],
                      "file": next((d for d in out["documents"] if d["id"] == b["document_id"]), None)} for b in bills]
     out["timeline"] = timeline(ctx, "indent", indent_id)
     from . import insights
     out["comments"] = insights.comments(ctx, "indent", indent_id)
     out["actions"] = indent_actions(ctx, i)
+    out["local_choices"] = [{"id": x["id"], "number": x["number"], "vendor_name": x["vendor_name"], "bill_date": x["bill_date"],
+                             "total": x["total"] if rates_visible(ctx) or x["recorded_by"] == ctx.id else None}
+                            for x in bill_svc.local_choices(ctx, i)] if "add_bill" in out["actions"] else []
     return out
 
 
@@ -549,7 +556,7 @@ def dashboard(ctx: Ctx, frm: str = "", to: str = "") -> dict:
     month_ago = (core.ist() - _dt.timedelta(days=30)).strftime("%Y-%m-%d")
     grns = list_grns(ctx)
     seen = {i["id"] for i in indents}
-    indent_bills = [b for b in db.rows(ctx.conn, "SELECT indent_id, amount, bill_date FROM indent_bills WHERE company_id=?", (ctx.company_id,)) if b["indent_id"] in seen]
+    indent_bills = [b for b in db.rows(ctx.conn, "SELECT indent_id, amount, bill_date FROM indent_bills WHERE company_id=? AND lp_id IS NULL", (ctx.company_id,)) if b["indent_id"] in seen]
     live_po = [p for p in pos if p["status"] not in ("draft", "cancelled")]
     in_month = (lambda s: within(s)) if period else (lambda s: (s or "")[:7] == month)
     in_30 = (lambda s: within(s)) if period else (lambda s: _day(s) >= month_ago)

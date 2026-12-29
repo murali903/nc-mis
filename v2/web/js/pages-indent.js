@@ -145,9 +145,12 @@ function billFields(shop) {
 
 function billDialog(i, done) {
   const bill = billFields(i.dispatch_source);
-  const m = modal({ wide: true, title: 'Add a bill to ' + i.number, body: [h('p', { class: 'muted' }, 'For material bought or sent without a purchase order. The amount shows on this indent and in the month’s ordered value.'), bill.node],
+  const lps = i.local_choices || [];
+  const lp = select([['', 'No, attach a bill below'], ...lps.map((x) => [x.id, x.number + ', ' + x.vendor_name + ', ' + fdate(x.bill_date) + (x.total == null ? '' : ', ' + inr(x.total))])], '');
+  lp.addEventListener('change', () => { bill.node.style.display = lp.value ? 'none' : ''; });
+  const m = modal({ wide: true, title: 'Add a bill to ' + i.number, body: [h('p', { class: 'muted' }, 'For material bought or sent without a purchase order. The amount shows on this indent.'), lps.length ? field('Already recorded as a local purchase?', lp) : null, bill.node],
     actions: [h('button', { class: 'btn', onclick: () => m.close() }, 'Cancel'), h('button', { class: 'btn primary', onclick: async (e) => {
-      const r = await run(e.currentTarget, () => POST('/indents/' + i.id + '/add-bill', bill.value()), 'Bill added'); if (r) { m.close(); done(); } } }, 'Add bill')] });
+      const r = await run(e.currentTarget, () => POST('/indents/' + i.id + '/add-bill', lp.value ? { lp_id: lp.value } : bill.value()), 'Bill added'); if (r) { m.close(); done(); } } }, 'Add bill')] });
 }
 
 function billsTable(i, done) {
@@ -155,7 +158,7 @@ function billsTable(i, done) {
   return h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', null, h('tr', null, ['Shop', 'Amount', 'Bill', ''].map((t, k) => h('th', { class: k === 1 ? 'num' : '' }, t)))),
     h('tbody', null, i.bills.map((b) => h('tr', null, h('td', null, b.vendor_name, h('div', { class: 'cell-sub' }, 'Added by ' + b.recorded_by)),
       h('td', { class: 'num' }, b.amount == null ? '' : inr(b.amount)),
-      h('td', null, (b.bill_no ? b.bill_no + ', ' : '') + fdate(b.bill_date), b.file ? h('div', { class: 'cell-sub' }, fileLink(b.file)) : null),
+      h('td', null, (b.bill_no ? b.bill_no + ', ' : '') + fdate(b.bill_date), b.file ? h('div', { class: 'cell-sub' }, fileLink(b.file)) : null, b.lp_id ? h('div', { class: 'cell-sub' }, h('a', { href: '#/local/' + b.lp_id }, 'Local purchase ' + b.lp_number)) : null),
       h('td', null, b.can_remove ? h('button', { class: 'btn sm', onclick: async (e) => { const btn = e.currentTarget; if (!(await confirmBox({ title: 'Remove this bill', text: 'Its amount is taken off the indent.', confirm: 'Remove', danger: true }))) return; const r = await run(btn, () => POST('/indents/' + i.id + '/remove-bill', { bill_id: b.id }), 'Bill removed'); if (r) done(); } }, 'Remove') : null)))),
     i.bill_value != null ? h('tfoot', null, h('tr', null, h('td', null, 'Total without a PO'), h('td', { class: 'num' }, inr(total)), h('td'), h('td'))) : null));
 }

@@ -19,8 +19,20 @@ def same_bill(conn, company_id: str, vendor: str, bill_no: str) -> str | None:
     return "local purchase %s" % r["number"] if r else None
 
 
-def can_add(ctx: Ctx, ind: dict, sent: bool) -> bool:
-    if not sent or ind["status"] not in ("in_procurement", "completed"):
+def bought_outside_po(items: list[dict]) -> bool:
+    """Some of it was sent without a PO, or closed short (typically because it was bought as a local purchase)."""
+    return any(x["dispatched"] > 0 or x["closed_short"] > 0 for x in items)
+
+
+def local_choices(ctx: Ctx, ind: dict) -> list[dict]:
+    """Local purchases of this site not yet shown on any indent."""
+    return db.rows(ctx.conn, "SELECT id, number, vendor_name, bill_no, bill_date, total, recorded_by FROM local_purchases l "
+                             "WHERE l.company_id=? AND l.site_id=? AND l.status<>'rejected' AND NOT EXISTS (SELECT 1 FROM indent_bills b WHERE b.lp_id=l.id) "
+                             "ORDER BY l.bill_date DESC, l.number DESC", (ctx.company_id, ind["site_id"]))
+
+
+def can_add(ctx: Ctx, ind: dict, bought: bool) -> bool:
+    if not bought or ind["status"] not in ("in_procurement", "completed"):
         return False
     if not (ctx.me.can(model.PO_CREATE) or ctx.me.can(model.LOCAL_BUY)):
         return False
@@ -31,9 +43,10 @@ def add(ctx: Ctx, indent_id: str, data: dict) -> dict:
     from . import indents
     conn = ctx.conn
     ind = indents.load(ctx, indent_id)
-    sent = any(x["dispatched"] > 0 for x in indents.items(conn, indent_id))
-    if not can_add(ctx, ind, sent):
-        raise Forbidden("Only the buyer of this indent or the procurement manager adds a bill, after material is sent without a PO")
+    if not can_add(ctx, ind, bought_outside_po(indents.items(conn, indent_id))):
+        raise Forbidden("Only the buyer of this indent or the procurement manager adds a bill, once something on it was supplied without a PO")
+    if clean(data.get("lp_id")):
+        return _link_local(ctx, ind, clean(data.get("lp_id")))
     amount = money2(data.get("amount"), "Bill amount")
     if amount <= 0:
         raise RuleError("The bill amount must be more than zero")
@@ -46,7 +59,8 @@ def add(ctx: Ctx, indent_id: str, data: dict) -> dict:
         raise RuleError("The bill date cannot be in the future")
     where = same_bill(conn, ctx.company_id, vendor, bill_no)
     if where:
-        raise RuleError("Bill %s from %s is already recorded on %s" % (bill_no, vendor, where))
+        hint = ". Choose it under Local purchase instead" if where.startswith("local") else ""
+        raise RuleError("Bill %s from %s is already recorded on %s%s" % (bill_no, vendor, where, hint))
     doc = db.row(conn, "SELECT * FROM documents WHERE id=? AND company_id=? AND uploaded_by=? AND entity_id IS NULL",
                  (clean(data.get("document_id")), ctx.company_id, ctx.id))
     if not doc:
@@ -57,6 +71,19 @@ def add(ctx: Ctx, indent_id: str, data: dict) -> dict:
     conn.execute("UPDATE documents SET entity_type='indent', entity_id=?, category='bill' WHERE id=?", (indent_id, doc["id"]))
     log(conn, "indent", indent_id, ctx.id, "Added a bill bought without a PO", "%s%s" % (vendor, ", bill " + bill_no if bill_no else ""))
     emit(ctx, "indent.bill_added", "indent", indent_id, ctx.id, ctx.company_id, amount=float(amount))
+    return {"id": bid}
+
+
+def _link_local(ctx: Ctx, ind: dict, lp_id: str) -> dict:
+    """Shows a recorded local purchase on the indent. Its money is already in the month's totals."""
+    lp = next((x for x in local_choices(ctx, ind) if x["id"] == lp_id), None)
+    if not lp:
+        raise RuleError("That local purchase is not available: it is rejected, of another site, or already on an indent")
+    bid = db.new_id()
+    ctx.conn.execute("INSERT INTO indent_bills(id, company_id, indent_id, vendor_name, bill_no, bill_date, amount, document_id, recorded_by, lp_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                     (bid, ctx.company_id, ind["id"], lp["vendor_name"], lp["bill_no"], lp["bill_date"], lp["total"], None, ctx.id, lp["id"]))
+    log(ctx.conn, "indent", ind["id"], ctx.id, "Added a local purchase", "%s, %s" % (lp["number"], lp["vendor_name"]))
+    emit(ctx, "indent.bill_added", "indent", ind["id"], ctx.id, ctx.company_id, amount=float(lp["total"]))
     return {"id": bid}
 
 

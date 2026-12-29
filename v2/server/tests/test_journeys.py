@@ -732,6 +732,29 @@ class Journey(unittest.TestCase):
         d = self.call("proc", "POST", "/indents/%s/remove-bill" % i["id"], json={"bill_id": d["bills"][0]["id"]}).json()
         self.assertEqual((d["amount"], d["bills"], month()), (None, [], before))
 
+    # -- 31. a completed indent that was closed short because it was bought as a local purchase
+    def test_31_value_on_a_completed_indent_bought_as_local_purchase(self):
+        i = self.approved_indent()
+        self.call("proc", "POST", "/indents/%s/assign" % i["id"], json={"buyer_id": self.call("proc", "GET", "/me").json().get("id")}, ok=False)
+        d = self.call("proc", "POST", "/indents/%s/close-short" % i["id"], json={"remarks": "bought locally"}, ok=False)
+        if d.status_code != 200:   # close short needs the indent in procurement first
+            self.call("proc", "POST", "/indents/%s/dispatch" % i["id"], json={"lines": [{"item_id": i["items"][0]["id"], "quantity": 1}], "remarks": "x", "source": "Store", "expected_date": soon(1)})
+            self.call("proc", "POST", "/indents/%s/close-short" % i["id"], json={"remarks": "bought locally"})
+        lp = self.call("store1", "POST", "/local", json={"site_id": self.site("GCB"), "vendor_name": "ZZ Traders", "bill_no": "T-9", "bill_date": soon(0),
+                                                         "bill_total": 900, "items": [], "document_ids": [self.bill_file("store1")]}).json()
+        month = lambda: self.call("md", "GET", "/dashboard").json()["more"]["local_value_month"]
+        before = month()
+        seen = self.call("proc", "GET", "/indents/" + i["id"]).json()
+        self.assertEqual(seen["status"], "completed")
+        self.assertIn("add_bill", seen["actions"])
+        self.assertIn(lp["id"], [x["id"] for x in seen["local_choices"]])
+        self.refused("proc", "POST", "/indents/%s/add-bill" % i["id"], "choose it", json=self.a_bill("proc", 900, "T-9", "ZZ Traders"))
+        d = self.call("proc", "POST", "/indents/%s/add-bill" % i["id"], json={"lp_id": lp["id"]}).json()
+        self.assertEqual((d["amount"], d["bills"][0]["lp_number"], month()), (900, lp["number"], before))   # not counted twice
+        self.refused("proc", "POST", "/indents/%s/add-bill" % i["id"], "not available", json={"lp_id": lp["id"]})
+        self.call("pm", "POST", "/local/%s/reject" % lp["id"], json={"remarks": "no"})
+        self.assertIsNone(self.call("proc", "GET", "/indents/" + i["id"]).json()["amount"])
+
 
 if __name__ == "__main__":
     unittest.main()
