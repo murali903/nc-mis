@@ -15,6 +15,8 @@ from .domain.model import RuleError
 
 EDITABLE = ("draft", "returned_for_revision", "rejected")
 LIVE_INDENT = ("approved", "in_procurement")
+# A purchase order serves one indent (pos.indent_id) or several (the others are in po_indents). Takes the indent id twice.
+ON_INDENT = "(indent_id=? OR id IN (SELECT po_id FROM po_indents WHERE indent_id=?))"
 
 
 def load(ctx: Ctx, indent_id: str) -> dict:
@@ -308,7 +310,7 @@ def escalate(ctx: Ctx, indent_id: str, remarks: str) -> dict:
 def can_escalate_approved(ctx: Ctx, ind: dict) -> bool:
     if ind["status"] not in LIVE_INDENT or not ctx.me.can(model.PO_CREATE):
         return False
-    live = ctx.conn.execute("SELECT COUNT(*) FROM pos WHERE indent_id=? AND status NOT IN ('cancelled')", (ind["id"],)).fetchone()[0]
+    live = ctx.conn.execute("SELECT COUNT(*) FROM pos WHERE " + ON_INDENT + " AND status<>'cancelled'", (ind["id"], ind["id"])).fetchone()[0]
     moved = ctx.conn.execute("SELECT COALESCE(SUM(dispatched+received),0) FROM indent_items WHERE indent_id=?", (ind["id"],)).fetchone()[0]
     return live == 0 and moved == 0
 
@@ -338,7 +340,7 @@ def can_cancel_approved(ctx: Ctx, ind: dict) -> bool:
         return False
     if not is_above(me.id, ind["created_by"], ctx.members):
         return False
-    live = ctx.conn.execute("SELECT COUNT(*) FROM pos WHERE indent_id=? AND status<>'cancelled'", (ind["id"],)).fetchone()[0]
+    live = ctx.conn.execute("SELECT COUNT(*) FROM pos WHERE " + ON_INDENT + " AND status<>'cancelled'", (ind["id"], ind["id"])).fetchone()[0]
     moved = ctx.conn.execute("SELECT COALESCE(SUM(dispatched+received),0) FROM indent_items WHERE indent_id=?", (ind["id"],)).fetchone()[0]
     return live == 0 and moved == 0
 
@@ -411,7 +413,7 @@ def assign(ctx: Ctx, indent_id: str, buyer_id: str | None) -> dict:
     log(ctx.conn, "indent", indent_id, ctx.id, ("Sent to %s for local purchase" if local else "Assigned to %s") % buyer.name, ("Previously with %s" % ctx.members[old].name) if old in ctx.members else None)
     notify(ctx.conn, [buyer_id], ("Indent %s: please buy this locally. Sent by %s" if local else "Indent %s was assigned to you by %s") % (ind["number"], ctx.me.name), "#/indents/" + indent_id, skip=ctx.id)
     if old and old != buyer_id:
-        drafts = [] if local else db.rows(ctx.conn, "SELECT id FROM pos WHERE indent_id=? AND created_by=? AND status='draft'", (indent_id, old))
+        drafts = [] if local else db.rows(ctx.conn, "SELECT id FROM pos WHERE " + ON_INDENT + " AND created_by=? AND status='draft'", (indent_id, indent_id, old))
         for d in drafts:
             ctx.conn.execute("UPDATE pos SET created_by=?, updated_at=? WHERE id=?", (buyer_id, now(), d["id"]))
             log(ctx.conn, "po", d["id"], ctx.id, "Handed over to %s" % buyer.name, "The indent was reassigned")

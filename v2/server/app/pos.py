@@ -6,7 +6,7 @@ import json
 from decimal import Decimal
 
 from . import db, indents
-from .core import (rows_in, text, inr, Ctx, Forbidden, add_involved, clean, emit, get_or_404, json_list, log, money2, need, next_number,
+from .core import (rows_in, text, inr, Ctx, Forbidden, add_involved, clean, emit, get_or_404, ids_in, json_list, log, money2, need, next_number,
                    notify, now, num, qty3, req, today)
 from .domain import approvals, model
 from .domain.hierarchy import chain_above, is_above
@@ -34,14 +34,25 @@ def total_of(its: list[dict]) -> Decimal:
 COUNTS_FOR_LIMIT = ("pending_approval", "approved", "issued", "partially_fulfilled", "fulfilled", "closed")
 
 
+def indent_ids(conn, po: dict) -> list:
+    """Every indent this order serves, the main one first."""
+    if not po["indent_id"]:
+        return []
+    more = db.rows(conn, "SELECT indent_id FROM po_indents WHERE po_id=? AND indent_id<>? ORDER BY indent_id", (po["id"], po["indent_id"]))
+    return [po["indent_id"]] + [r["indent_id"] for r in more]
+
+
 def value_for_limit(conn, po: dict) -> Decimal:
     """This PO plus the other POs on the same indent that are pending, approved or issued, so splitting a purchase
     cannot dodge a limit. Drafts (including one rejected back to draft) and cancelled POs do not count."""
     own = num(po["total"])
     if not po["indent_id"]:
         return own
-    r = conn.execute("SELECT COALESCE(SUM(total),0) FROM pos WHERE indent_id=? AND id<>? AND status IN (%s)" % ",".join("?" * len(COUNTS_FOR_LIMIT)),
-                     (po["indent_id"], po["id"]) + COUNTS_FOR_LIMIT).fetchone()[0]
+    ids = indent_ids(conn, po)
+    marks = ",".join("?" * len(ids))
+    r = conn.execute("SELECT COALESCE(SUM(total),0) FROM pos WHERE (indent_id IN (%s) OR id IN (SELECT po_id FROM po_indents WHERE indent_id IN (%s))) "
+                     "AND id<>? AND status IN (%s)" % (marks, marks, ",".join("?" * len(COUNTS_FOR_LIMIT))),
+                     tuple(ids) * 2 + (po["id"],) + COUNTS_FOR_LIMIT).fetchone()[0]
     return own + num(r)
 
 
@@ -53,8 +64,8 @@ def _managers(ctx: Ctx) -> list:
 def _site_people(ctx: Ctx, po: dict) -> list:
     """Storekeepers at the site and the indent's raiser and approvers: the people who expect the delivery."""
     out = [m.id for m in ctx.members.values() if m.can(model.RECEIPT_RECORD) and po["site_id"] in m.site_ids]
-    if po["indent_id"]:
-        ind = db.row(ctx.conn, "SELECT created_by, involved FROM indents WHERE id=?", (po["indent_id"],))
+    for iid in indent_ids(ctx.conn, po):
+        ind = db.row(ctx.conn, "SELECT created_by, involved FROM indents WHERE id=?", (iid,))
         if ind:
             out += [ind["created_by"]] + json_list(ind["involved"])
     return out
@@ -113,18 +124,32 @@ def save_draft(ctx: Ctx, data: dict, po_id: str | None = None) -> dict:
             raise Forbidden("Only the person who raised this PO (or the procurement manager) can edit it")
         check_version(po, data, "purchase order")
         old_items = items(conn, po_id)
-        indent_id = po["indent_id"]
+        have = indent_ids(conn, po)
     else:
-        indent_id = clean(data.get("indent_id")) or None
         po = None
-    if indent_id:
-        ind = indents.load(ctx, indent_id)
-        if ind["status"] not in indents.LIVE_INDENT:
+        have = []
+    asked = ids_in(data.get("indent_ids"), "indents") or (have if po else ids_in([data.get("indent_id")] if data.get("indent_id") else [], "indents"))
+    chosen = list(dict.fromkeys(x for x in asked if x))
+    if po and have and have[0] not in chosen:
+        chosen.insert(0, have[0])
+    if po and not have:
+        chosen = []                                  # an order raised without an indent is linked with "Link to an indent"
+    if len(chosen) > 10:
+        raise RuleError("At most 10 indents on one purchase order")
+    indent_id = chosen[0] if chosen else None
+    numbers, site_id = {}, None
+    for iid in chosen:
+        ind = indents.load(ctx, iid)
+        if ind["status"] not in indents.LIVE_INDENT and iid not in have:
             raise RuleError("A purchase order can be raised only on an approved indent")
-        if not po_id:
+        if iid not in have:
             indents.check_buyer(ctx, ind)
-        site_id = ind["site_id"]
-    else:
+        if site_id and ind["site_id"] != site_id:
+            raise RuleError("Indents on one purchase order must be for the same site")
+        if indent_id == iid and ind["status"] not in indents.LIVE_INDENT and len(chosen) == 1:
+            raise RuleError("A purchase order can be raised only on an approved indent")
+        site_id, numbers[iid] = ind["site_id"], ind["number"]
+    if not chosen:
         site_id = req(data.get("site_id"), "Site")
         get_or_404(conn, "sites", site_id, ctx.company_id, "Site")
     if not po_id:
@@ -135,7 +160,7 @@ def save_draft(ctx: Ctx, data: dict, po_id: str | None = None) -> dict:
         v = db.row(conn, "SELECT * FROM vendors WHERE id=? AND company_id=?", (vendor_id, ctx.company_id))
         if not v or not v["active"]:
             raise RuleError("Choose an active vendor")
-    lines = []
+    lines, used = [], set()
     for n, it in enumerate(rows_in(data.get("items")), 1):
         desc, unit = text(it.get("description"), "An item description", 300), text(it.get("unit"), "A unit", 30)
         q, rate = qty3(it.get("quantity"), "Item %d: quantity" % n), money2(it.get("rate"), "Item %d: rate" % n)
@@ -151,16 +176,20 @@ def save_draft(ctx: Ctx, data: dict, po_id: str | None = None) -> dict:
         if ii:
             if not indent_id:
                 raise RuleError("Item %d is tied to an indent line but the PO has no indent" % n)
-            item = db.row(conn, "SELECT * FROM indent_items WHERE id=? AND indent_id=?", (ii, indent_id))
-            if not item:
+            item = db.row(conn, "SELECT * FROM indent_items WHERE id=?", (ii,))
+            if not item or item["indent_id"] not in chosen:
                 raise RuleError("Item %d does not belong to this indent" % n)
             room = indents.open_to_order(conn, item, exclude_po=po_id)
             if q > room and not over:
                 raise RuleError("%s: only %s %s is left to order. Give a reason to order more." % (item["description"], format(room.normalize(), "f"), item["unit"]))
             desc, unit = desc or item["description"], unit or item["unit"]
+            used.add(item["indent_id"])
         lines.append((ii, desc, unit, float(q), float(rate), float(gst), over))
     if po_id is None and not vendor_id and not lines:
         raise RuleError("Choose a vendor or add an item before saving")
+    if len(chosen) > 1 and used:                      # an indent with nothing ticked is not part of the order
+        chosen = [x for x in chosen if x in used]
+        indent_id = chosen[0]
     if po_id is None:
         po_id = db.new_id()
         conn.execute("INSERT INTO pos(id, company_id, indent_id, site_id, office_id, created_by) VALUES (?,?,?,?,?,?)",
@@ -184,16 +213,19 @@ def save_draft(ctx: Ctx, data: dict, po_id: str | None = None) -> dict:
         if not o or not o["active"]:
             raise RuleError("Choose an active office to issue from")
         conn.execute("UPDATE pos SET office_id=? WHERE id=?", (want, po_id))
+    conn.execute("DELETE FROM po_indents WHERE po_id=?", (po_id,))
+    for iid in chosen[1:]:
+        conn.execute("INSERT INTO po_indents(po_id, indent_id) VALUES (?,?)", (po_id, iid))
     conn.execute("DELETE FROM po_items WHERE po_id=?", (po_id,))
     for n, ln in enumerate(lines, 1):
         conn.execute("INSERT INTO po_items(id, po_id, indent_item_id, line_no, description, unit, quantity, rate, gst_pct, over_reason) "
                      "VALUES (?,?,?,?,?,?,?,?,?,?)", (db.new_id(), po_id, ln[0], n) + ln[1:])
     total = float(total_of(items(conn, po_id)))
     conn.execute("UPDATE pos SET vendor_id=?, delivery_date=?, remarks=?, terms=?, quotation_declaration=?, no_indent_reason=?, "
-                 "total=?, site_id=?, updated_at=? WHERE id=?",
+                 "total=?, site_id=?, indent_id=?, updated_at=? WHERE id=?",
                  (vendor_id, clean(data.get("delivery_date")) or None, clean(data.get("remarks")) or None,
                   _terms(data.get("terms")), clean(data.get("quotation_declaration")) or None,
-                  clean(data.get("no_indent_reason")) or None if not indent_id else None, total, site_id, now(), po_id))
+                  clean(data.get("no_indent_reason")) or None if not indent_id else None, total, site_id, indent_id, now(), po_id))
     return load(ctx, po_id)
 
 
@@ -426,9 +458,8 @@ def issue(ctx: Ctx, po_id: str) -> dict:
     amended = bool(po["issued_at"])
     log(conn, "po", po_id, ctx.id, ("Re-issued after amendment" if amended else "Issued") + (" directly, within limit" if direct else ""))
     when = core_fdate(po["delivery_date"])
-    if po["indent_id"]:
-        ind = db.row(conn, "SELECT * FROM indents WHERE id=?", (po["indent_id"],))
-        indents.start_procurement(conn, ind, ctx.id)
+    for iid in indent_ids(conn, po):
+        indents.start_procurement(conn, db.row(conn, "SELECT * FROM indents WHERE id=?", (iid,)), ctx.id)
     notify(conn, _site_people(ctx, po), "PO %s %s; delivery expected %s" % (number, "was amended and re-issued" if amended else "is issued", when), "#/pos/" + po_id, skip=ctx.id)
     if po["created_by"] != ctx.id:
         notify(conn, [po["created_by"]], "%s issued your PO %s" % (ctx.me.name, number), "#/pos/" + po_id)
@@ -437,6 +468,30 @@ def issue(ctx: Ctx, po_id: str) -> dict:
                "PO %s (Rs. %s) was %s directly by %s within their limit" % (number, inr(po["total"]), "amended and re-issued" if amended else "issued", ctx.me.name), "#/pos/" + po_id)
     emit(ctx, "po.issued", "po", po_id, ctx.id, ctx.company_id, number=number, direct=direct)
     return load(ctx, po_id)
+
+
+SEND_BY = {"whatsapp": "WhatsApp", "email": "email"}
+
+
+def sent_to_vendor(ctx: Ctx, po_id: str, channel: str, to: str) -> dict:
+    """Notes that the order was opened for sending. The message goes from the sender's own WhatsApp or email,
+    so the application records where it was addressed, not that it arrived."""
+    need(ctx, model.PO_CREATE, "send purchase orders")
+    po = load(ctx, po_id)
+    if po["status"] not in ("issued", "partially_fulfilled"):
+        raise RuleError("Only an issued purchase order is sent to the vendor")
+    if channel not in SEND_BY:
+        raise RuleError("Choose WhatsApp or email")
+    to = text(to, "The number or email", 200)
+    if channel == "email":
+        if "@" not in to or " " in to:
+            raise RuleError("Enter the vendor's email address")
+    else:
+        to = "".join(c for c in to if c.isdigit())
+        if not 10 <= len(to) <= 15:
+            raise RuleError("Enter a mobile number of at least 10 digits")
+    log(ctx.conn, "po", po_id, ctx.id, "Opened %s to send to the vendor" % SEND_BY[channel], "To " + to)
+    return po
 
 
 def received_anything(conn, po_id: str) -> bool:
@@ -535,6 +590,6 @@ def close(ctx: Ctx, po_id: str, remarks: str) -> dict:
     conn.execute("UPDATE pos SET status='closed', closed_at=?, last_remarks=?, updated_at=? WHERE id=?", (now(), clean(remarks), now(), po_id))
     log(conn, "po", po_id, ctx.id, "Closed" + (" short" if short else ""), clean(remarks))
     emit(ctx, "po.closed", "po", po_id, ctx.id, ctx.company_id, number=po["number"], short=bool(short))
-    if po["indent_id"]:
-        indents.check_complete(conn, po["indent_id"], ctx.id, ctx.company_id)
+    for iid in indent_ids(conn, po):
+        indents.check_complete(conn, iid, ctx.id, ctx.company_id)
     return load(ctx, po_id)

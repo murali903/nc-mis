@@ -336,6 +336,16 @@ export function periodPicker(onChange, { remember, label = 'Period' } = {}) {
 }
 export const inRange = (raw, [a, b]) => { if (!a && !b) return true; const d = istDay(raw); if (!d) return false; return (!a || d >= a) && (!b || d <= b); };
 
+// Two tabs over one list: what is still in play, and what was rejected or cancelled. The choice is kept in the address,
+// so Back from a record returns to the same tab. `table(rows, dropped)` draws the list for one of them.
+export function droppedTabs({ route, query, rows, isDropped, label, table }) {
+  const dropped = query.get('view') === 'dropped';
+  const gone = rows.filter(isDropped);
+  const tab = (on, href, text) => h('a', { href, class: on ? 'active' : '', 'aria-current': on ? 'page' : null }, text);
+  return h('div', null, h('div', { class: 'tabs' }, tab(!dropped, '#' + route, 'Current (' + (rows.length - gone.length) + ')'), tab(dropped, '#' + route + '?view=dropped', label + ' (' + gone.length + ')')),
+    table(dropped ? gone : rows.filter((r) => !isDropped(r)), dropped));
+}
+
 export function listTable({ columns, rows, filters = [], searchKeys = [], empty: emptyMsg, csvName, onRow, initialSort, dateKey, dateLabel }) {
   const state = { q: '', sort: initialSort || null, dir: 1, filter: {} };
   let range = ['', ''];

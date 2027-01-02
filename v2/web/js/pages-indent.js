@@ -1,22 +1,22 @@
-import { filePicker, pdfButtons, fileActions, printHead, h, icon, GET, POST, PUT, DEL, badge, fdate, fdatetime, num, inr, field, select, section, empty, pageHead, kv, listTable, timelineView, attachments, askRemarks, confirmBox, modal, run, toast, rowsEditor, commentsBox, statusLabel, STATUS_OPTIONS, api, fileLink } from './lib.js';
+import { filePicker, pdfButtons, fileActions, printHead, h, icon, GET, POST, PUT, DEL, badge, fdate, fdatetime, num, inr, field, select, section, empty, pageHead, kv, listTable, timelineView, attachments, droppedTabs, askRemarks, confirmBox, modal, run, toast, rowsEditor, commentsBox, statusLabel, STATUS_OPTIONS, api, fileLink } from './lib.js';
 import { S, can, mySites, loadLookups } from './state.js';
 import { indentCols } from './pages-home.js';
 import { readPhoto } from './pages-stock.js';
 
 export const indentRoutes = [['/indents', list], ['/indents/new', form], ['/indents/:id', detail], ['/indents/:id/edit', form], ['/without-po', withoutPo]];
 
-async function list() {
+async function list({ query }) {
   const rows = await GET('/indents');
   const sites = [...new Map(rows.map((r) => [r.site, [r.site, r.site]])).values()];
   return h('div', null, pageHead('Indents', 'Requests for material, from the site to receipt.',
       can('indent.create') ? h('a', { class: 'btn primary', href: '#/indents/new' }, icon('plus', 16), 'New indent') : null),
-    listTable({
+    droppedTabs({ route: '/indents', query, rows, isDropped: (r) => ['rejected', 'cancelled'].includes(r.status), label: 'Rejected and cancelled', table: (shown, dropped) => listTable({
       columns: indentCols([{ key: 'items', label: 'Items', cls: 'num' }, { key: 'amount', label: 'Amount', cls: 'num', render: (r) => r.amount ? inr(r.amount) : '' }, { key: 'created_at', label: 'Created', render: (r) => fdate(r.created_at) }, { key: 'priority', label: 'Priority', render: (r) => h('span', { class: 'pill ' + (r.priority === 'urgent' ? 'urgent' : '') }, r.priority) },
         { key: 'waiting_on_name', label: 'Waiting on', render: (r) => r.waiting_on_name || (r.status === 'in_procurement' ? r.assigned_to_name : '') || '' },
         { key: 'progress', label: 'Received', render: (r) => r.status === 'draft' ? '' : h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('div', { class: 'progress' }, h('i', { style: 'width:' + r.progress + '%' })), h('span', { class: 'small muted' }, r.progress + '%')), csv: (r) => r.progress + '%' }]),
-      rows, searchKeys: ['site', 'first_item', 'creator', 'purpose', 'waiting_on_name', 'required_date', 'created_at'], csvName: 'indents', dateKey: (r) => r.submitted_at || r.created_at, dateLabel: 'Raised in',
-      filters: [{ key: 'status', label: 'All statuses', options: STATUS_OPTIONS(['draft', 'pending_approval', 'returned_for_revision', 'rejected', 'approved', 'in_procurement', 'completed', 'cancelled']) }, { key: 'site', label: 'All sites', options: sites }],
-      onRow: (r) => { location.hash = '#/indents/' + r.id; }, emptyMsg: 'No indents yet', initialSort: null }));
+      rows: shown, searchKeys: ['site', 'first_item', 'creator', 'purpose', 'waiting_on_name', 'required_date', 'created_at'], csvName: 'indents', dateKey: (r) => r.submitted_at || r.created_at, dateLabel: 'Raised in',
+      filters: [{ key: 'status', label: 'All statuses', options: STATUS_OPTIONS(dropped ? ['rejected', 'cancelled'] : ['draft', 'pending_approval', 'returned_for_revision', 'approved', 'in_procurement', 'completed']) }, { key: 'site', label: 'All sites', options: sites }],
+      onRow: (r) => { location.hash = '#/indents/' + r.id; }, emptyMsg: dropped ? 'Nothing has been rejected or cancelled' : 'No indents yet', initialSort: null }) }));
 }
 
 // ---------------------------------------------------------------- supplied without a purchase order
