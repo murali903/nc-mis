@@ -30,7 +30,7 @@ class WorkOrderPdf(LabourCase):
         self.draft = wo.create_draft(qs, {"site_id": "cif", "work_head_id": wh, "vendor_id": vendor, "wo_date": today.isoformat(), "start_date": today.isoformat(),
                                           "validity_months": 6, "expected_strength": 12, "weekly_advance_per_person": 1500, "sd_pct": 5, "in_charge_id": "pm",
                                           "terms": "Scaffolding by the company.",
-                                          "items": [{"basis": "prw", "sub_head_id": sub, "quantity": 500, "rate": 310}, {"basis": "nmr", "labour_category_id": carp, "quantity": 100, "rate": 950}]})
+                                          "items": [{"basis": "prw", "sub_head_id": sub, "quantity": 500, "rate": 310}, {"basis": "nmr", "hours_per_day": 8, "labour_category_id": carp, "quantity": 100, "rate": 950}]})
 
     def test_active_work_order_prints_with_its_figures(self):
         a = wo.submit(self.as_("pm"), self.draft["id"])

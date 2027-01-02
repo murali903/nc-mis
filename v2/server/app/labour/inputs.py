@@ -141,3 +141,15 @@ def pattern(v, regex: re.Pattern, label: str, example: str) -> str | None:
 def db_num(d: Decimal | None) -> str | None:
     """A Decimal as the database driver takes it for a NUMERIC column, on SQLite and Postgres alike."""
     return None if d is None else str(d)
+
+
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def nice_date(value) -> str:
+    """A stored date (2026-12-06) the way the screens show it (6 Dec 2026), for messages and notices."""
+    try:
+        y, m, d = (int(x) for x in str(value)[:10].split("-"))
+        return "%d %s %d" % (d, _MONTHS[m - 1], y)
+    except (ValueError, IndexError, TypeError):
+        return str(value or "")

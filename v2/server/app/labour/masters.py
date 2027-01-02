@@ -23,7 +23,7 @@ WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", 
 SETTINGS = {
     "week_start": ("Payment week starts on", "friday", "weekday"),
     "working_days_per_week": ("Working days per week", "6", "days"),
-    "dlr_entry_due": ("DLR morning entry due by", "10:00", "time"),
+    "dlr_entry_due": ("DLR entry due by (a WhatsApp reminder goes after this)", "10:00", "time"),
     "dlr_approval_due": ("DLR approval due by (next day)", "10:00", "time"),
     "backdate_days": ("Days back an unapproved day can still be entered", "2", "backdate"),
     "default_sd_pct": ("Default security deposit (%)", "5", "percent"),
@@ -73,7 +73,7 @@ def work_head_names(ctx: Ctx) -> list[dict]:
 def add_work_head_name(ctx: Ctx, data: dict) -> dict:
     """Adds a trade to the company-wide list, or returns the one already there under that name."""
     a = acc.load(ctx)
-    if not (_may_edit_some_project(a) or a.can(scope.SETUP)):
+    if not (_may_edit_some_project(a) or a.can(scope.SETUP) or a.can(scope.VENDOR_EDIT)):          # a new trade can be typed while adding a vendor
         raise Forbidden("Your role is not allowed to add work head names")
     return _name_row(ctx, inputs.text(data.get("name"), "Work head name", 80, required=True))
 

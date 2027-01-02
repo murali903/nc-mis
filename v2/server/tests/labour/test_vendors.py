@@ -32,7 +32,7 @@ class Vendors(LabourCase):
         for member, role in (("md", "managing_partner"), ("acc", "accounts"), ("ops", "viewer")):
             team.set_global_role(admin, {"member_id": member, "role": role, "on": True})
         self.trade = masters.add_work_head(self.as_("qs"), "cif", {"name": "Shuttering"})
-        self.trade_id = masters.work_head_names(self.as_("md"))[0]["id"]
+        self.trade_id = next(n["id"] for n in masters.work_head_names(self.as_("md")) if n["name"] == "Shuttering")
         self.v = vendors.create_vendor(self.as_("qs"), {"name": "Mandal", "mobile": "+91 98480 00101", "contact_person": "S. Mandal", "trades": [self.trade_id]})
 
     # -- creating

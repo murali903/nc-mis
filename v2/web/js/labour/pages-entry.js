@@ -47,9 +47,9 @@ async function entry({ site, day, query }) {
       m.on_behalf ? h('div', { class: 'callout info', style: 'margin:12px 0 0' }, icon('info'), h('div', null, h('b', null, 'Filling on behalf of ' + m.engineer.name + '. '), 'Both names are kept on each entry.')) : null);
     const notes = [
       m.status === 'no_work' ? h('div', { class: 'callout info' }, icon('info'), h('div', null, h('b', null, 'No-work day: ' + (m.no_work_reason_name || '') + '. '), m.no_work_note || '', ' Nothing is entered for this date.')) : null,
-      m.status === 'approved' ? h('div', { class: 'callout info' }, icon('info'), h('div', null, h('b', null, 'This day is approved and locked. '), m.shown_status === 'revision_pending' ? 'A revision is waiting for approval.' : (m.revision_no >= 2 ? 'It has been revised twice and is closed for good.' : 'A change now needs a revision: use Revise on the vendor.'))) : null];
+      m.status === 'approved' ? h('div', { class: 'callout info' }, icon('info'), h('div', null, h('b', null, 'This day is approved and locked. '), m.locked_by_payment ? 'It is inside an approved weekly payment list, so it can no longer be revised. A correction is made as an adjustment in next week\'s list.' : m.shown_status === 'revision_pending' ? 'A revision is waiting for approval.' : (m.revision_no >= 2 ? 'It has been revised twice and is closed for good.' : 'A change now needs a revision: use Revise on the vendor.'))) : null];
     const ownScreenOfManager = m.can_fill_on_behalf && !m.on_behalf;      // a PM or QS enters only on behalf of an engineer
-    const canRevise = m.status === 'approved' && m.shown_status !== 'revision_pending' && m.revision_no < 2;
+    const canRevise = m.status === 'approved' && m.shown_status !== 'revision_pending' && m.revision_no < 2 && !m.locked_by_payment;
     m.can_revise = canRevise;
     const cards = m.work_orders.map((w) => orderCard(m, w, locked, () => refresh()));
     const prov = m.provisional.map((p) => h('div', { class: 'card', style: 'padding:14px 16px;margin-bottom:12px' },
@@ -88,7 +88,8 @@ async function entry({ site, day, query }) {
         nfull: nmrOk(catId) ? count(line && line.nmr_full) : null, nhalf: nmrOk(catId) ? count(line && line.nmr_half) : null,
         ot: otOk(catId) ? h('input', { type: 'number', inputmode: 'decimal', min: 0, step: 'any', value: line && line.nmr_ot_hours ? line.nmr_ot_hours : '', placeholder: '0', style: 'width:100%;min-width:0;text-align:center' }) : null };
       [r.full, r.half, r.nfull, r.nhalf, r.ot].forEach((i) => { if (i) i.disabled = frozen; });
-      r.tr = h('tr', null, h('td', null, h('strong', null, c.name)), h('td', null, r.full), h('td', null, r.half),
+      const shift = (w.nmr_hours || {})[catId];
+      r.tr = h('tr', null, h('td', null, h('strong', null, c.name), shift ? h('div', { class: 'muted small' }, 'Daily wage: ' + shift + ' h day') : null), h('td', null, r.full), h('td', null, r.half),
         anyNmr ? h('td', null, r.nfull || '') : null, anyNmr ? h('td', null, r.nhalf || '') : null, w.ot_categories.length ? h('td', null, r.ot || '') : null);
       rows.push(r); body.append(r.tr);
     };

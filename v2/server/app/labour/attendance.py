@@ -85,7 +85,8 @@ def active_work_orders(ctx: Ctx, site_id: str, on: dt.date | None = None) -> lis
                                 WHERE w.site_id=? AND w.company_id=? AND w.status='active' ORDER BY lower(v.name), w.number""", (site_id, ctx.company_id))
     on_team = {r["member_id"] for r in db.rows(ctx.conn, "SELECT member_id FROM lb_project_members WHERE site_id=? AND role='site_engineer' AND active=1", (site_id,))}
     for w in rows:
-        items = db.rows(ctx.conn, "SELECT basis, labour_category_id FROM lb_wo_items WHERE revision_id=? AND basis<>'prw'", (w["current_revision_id"],))
+        items = db.rows(ctx.conn, "SELECT basis, labour_category_id, hours_per_day FROM lb_wo_items WHERE revision_id=? AND basis<>'prw'", (w["current_revision_id"],))
+        w["nmr_hours"] = {i["labour_category_id"]: i["hours_per_day"] for i in items if i["basis"] == ws.NMR and i["hours_per_day"]}
         w["nmr_categories"] = [i["labour_category_id"] for i in items if i["basis"] == ws.NMR]
         w["ot_categories"] = [i["labour_category_id"] for i in items if i["basis"] == ws.NMR_OT]
         w["engineers"] = [r["member_id"] for r in db.rows(ctx.conn, "SELECT member_id FROM lb_wo_engineers WHERE wo_id=? AND removed_at IS NULL ORDER BY assigned_at", (w["id"],))
@@ -260,6 +261,9 @@ def _upsert(ctx: Ctx, d: dict, cur: dict | None, *, wo_id, vendor_id, work_head_
         old = {"lines": lines_of(ctx, eid), "no_labour": bool(cur["no_labour"]), "activity_note": cur["activity_note"], "nmr_purpose": cur["nmr_purpose"]}
         ctx.conn.execute("UPDATE lb_attendance_entries SET entered_by=?, on_behalf_of=?, activity_note=?, nmr_purpose=?, no_labour=?, updated_at=? WHERE id=?",
                          (ctx.id, behalf, note, purpose, 1 if no_labour else 0, now, eid))
+        last = db.row(ctx.conn, "SELECT action FROM timeline WHERE entity_type='lb_entry' AND entity_id=? ORDER BY id DESC LIMIT 1", (eid,))
+        if last and last["action"] == "Returned":
+            core.log(ctx.conn, "lb_entry", eid, ctx.id, "Corrected")
     else:
         eid, old = db.new_id(), None
         ctx.conn.execute("""INSERT INTO lb_attendance_entries(id, company_id, day_id, wo_id, vendor_id, work_head_id, engineer_id, entered_by, on_behalf_of, activity_note,
@@ -395,7 +399,7 @@ def day_summary(ctx: Ctx, site_id: str, day: dt.date) -> dict:
     return {"day": day.isoformat(), "status": row["status"] if row else None, "shown_status": shown, "status_name": ds.status_name(shown, row["revision_no"] if row else 0),
             "revision_no": row["revision_no"] if row else 0,
             "no_work_reason": row["no_work_reason"] if row else None, "no_work_reason_name": ds.NO_WORK_REASONS.get(row["no_work_reason"]) if row and row["no_work_reason"] else None,
-            "no_work_note": row["no_work_note"] if row else None}
+            "no_work_note": row["no_work_note"] if row else None, "locked_by_payment": bool(row and row["locked_by_list_id"])}
 
 
 # ------------------------------------------------------------------ what a person sees for a day

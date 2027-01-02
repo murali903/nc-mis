@@ -75,7 +75,15 @@ def list_vendors(ctx: Ctx) -> dict:
 def get_vendor(ctx: Ctx, vendor_id: str) -> dict:
     a = acc.load(ctx)
     acc.need(a, scope.VENDOR_VIEW, what="see labour vendors")
-    return acc.shaped(a, _out(_vendor(ctx, vendor_id), _trade_names(ctx)))
+    out = _out(_vendor(ctx, vendor_id), _trade_names(ctx))
+    from . import work_orders                       # imported here: work_orders imports this layer's neighbours
+    mine = [w for w in work_orders.list_work_orders(ctx)["work_orders"] if w["vendor_id"] == out["id"]]          # only those this person may see
+    out["work_orders"] = mine
+    out["sites"] = sorted({(w["site_id"], w["project_code"]) for w in mine if w["status"] in ("active", "pending_approval", "closed")}, key=lambda x: x[1])
+    out["sites"] = [{"site_id": s, "code": c} for s, c in out["sites"]]
+    from . import payments
+    out["payments"] = payments.vendor_payments(ctx, out["id"], lambda sid: a.sees_project(sid) and a.can(scope.PAY_VIEW, sid)) if a.can(scope.PAY_VIEW) else []
+    return acc.shaped(a, out)
 
 
 def pick_list(ctx: Ctx) -> list[dict]:

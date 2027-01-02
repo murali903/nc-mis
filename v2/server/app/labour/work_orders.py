@@ -14,7 +14,7 @@ from __future__ import annotations
 import datetime as dt
 from decimal import Decimal
 
-from .. import core, db
+from .. import pdfdocs, core, db
 from ..core import Ctx, Forbidden, NotFound
 from ..domain.model import RuleError
 from . import access as acc
@@ -38,7 +38,10 @@ def _wo(ctx: Ctx, wo_id) -> dict:
 
 
 def _revision(ctx: Ctx, wo: dict) -> dict:
-    """The version being worked on: the latest one. In Phase 1 there is only revision 0."""
+    """The version in force: the approved one of an issued work order, or the only one of a draft.
+    A revision being prepared or waiting for approval (wo_revisions.py) is never returned here."""
+    if wo.get("current_revision_id"):
+        return db.row(ctx.conn, "SELECT * FROM lb_wo_revisions WHERE id=?", (wo["current_revision_id"],))
     return db.row(ctx.conn, "SELECT * FROM lb_wo_revisions WHERE wo_id=? ORDER BY revision_no DESC LIMIT 1", (wo["id"],))
 
 
@@ -62,9 +65,10 @@ def limits(ctx: Ctx) -> routing.Limits:
 
 def has_records(ctx: Ctx, wo_id: str) -> bool:
     """True once labour has been recorded against the work order. (Attendance arrives with migration 0004.)"""
-    if not _table_exists(ctx.conn, "lb_attendance_entries"):
-        return False
-    return db.row(ctx.conn, "SELECT 1 FROM lb_attendance_entries WHERE wo_id=? LIMIT 1", (wo_id,)) is not None
+    for table in ("lb_attendance_entries", "lb_advances", "lb_bills"):          # requirements: cancel only if no attendance, advance or bill exists
+        if _table_exists(ctx.conn, table) and db.row(ctx.conn, "SELECT 1 FROM %s WHERE wo_id=? LIMIT 1" % table, (wo_id,)) is not None:
+            return True
+    return False
 
 
 def _table_exists(conn, table: str) -> bool:
@@ -77,6 +81,8 @@ def _table_exists(conn, table: str) -> bool:
 def _may_view(ctx: Ctx, a: scope.Access, wo: dict) -> bool:
     if wo["waiting_on"] == ctx.id or (ctx.id in core.json_list(wo["involved"]) and _is_above_the_raiser(ctx, wo)):
         return True                                       # an approver up the line need not be on the project
+    if db.row(ctx.conn, "SELECT 1 FROM lb_wo_revisions WHERE wo_id=? AND status='pending_approval' AND waiting_on=?", (wo["id"], ctx.id)):
+        return True                                       # so can the person a revision of it is waiting on
     if not a.sees_project(wo["site_id"]):
         return False
     if a.roles_on(wo["site_id"]) == frozenset({scope.SITE_ENGINEER}):
@@ -122,6 +128,8 @@ def _actions(ctx: Ctx, a: scope.Access, wo: dict, value: Decimal, lim: routing.L
                 pass
     if ws.can_assign_engineers(wo["status"]) and a.can(scope.WO_ASSIGN, site):
         out.append("assign_engineers")
+    if wo["status"] == ws.ACTIVE and a.can(scope.WO_SUBMIT, site):
+        out.append("weekly_billing")                              # switch weekly billing from the daily labour reports on or off
     if a.can(scope.WO_SUBMIT, site) and wo["status"] in (ws.PENDING, ws.ACTIVE) or (wo["status"] == ws.DRAFT and wo["number"] and a.can(scope.WO_SUBMIT, site)):
         out.append("cancel")
     return out
@@ -142,6 +150,7 @@ def _summary(ctx: Ctx, wo: dict, rev: dict, sites: dict, heads: dict, vendors: d
             "work_head_id": wo["work_head_id"], "work_head": heads[wo["work_head_id"]], "vendor_id": v["id"], "vendor": v["name"], "vendor_code": v["code"],
             "wo_date": wo["wo_date"], "start_date": wo["start_date"], "expiry_date": rev["expiry_date"],
             "days_to_expiry": ws.days_to_expiry(expiry, core.today()) if wo["status"] == ws.ACTIVE else None,
+            "weekly_billing": bool(wo.get("weekly_billing")),
             "value": float(rev["value"]), "waiting_on": wo["waiting_on"], "waiting_on_name": _name(ctx, wo["waiting_on"]),
             "created_by_name": _name(ctx, wo["created_by"]), "updated_at": wo["updated_at"]}
 
@@ -156,8 +165,11 @@ def _lookups(ctx: Ctx) -> tuple[dict, dict, dict]:
 def list_work_orders(ctx: Ctx) -> dict:
     a = acc.load(ctx)
     sites, heads, vendors = _lookups(ctx)
-    revs = {r["wo_id"]: r for r in db.rows(ctx.conn, """SELECT r.* FROM lb_wo_revisions r JOIN lb_work_orders w ON w.id=r.wo_id
-                                                       WHERE w.company_id=? ORDER BY r.revision_no""", (ctx.company_id,))}
+    revs = {}
+    for r in db.rows(ctx.conn, """SELECT r.*, w.current_revision_id cur FROM lb_wo_revisions r JOIN lb_work_orders w ON w.id=r.wo_id
+                                  WHERE w.company_id=? ORDER BY r.revision_no""", (ctx.company_id,)):
+        if r["cur"] is None or r["cur"] == r["id"]:           # the version in force, not a revision still being prepared
+            revs[r["wo_id"]] = r
     out = []
     for wo in db.rows(ctx.conn, "SELECT * FROM lb_work_orders WHERE company_id=? ORDER BY created_at DESC", (ctx.company_id,)):
         if _may_view(ctx, a, wo):
@@ -181,6 +193,34 @@ def get_work_order(ctx: Ctx, wo_id: str) -> dict:
     return _detail(ctx, a, wo)
 
 
+def _gst(ctx: Ctx, wo: dict) -> dict | None:
+    v = db.row(ctx.conn, "SELECT gst_registered, gstin, gst_rate FROM lb_vendors WHERE id=?", (wo["vendor_id"],))
+    if not v or not v["gst_registered"]:
+        return None
+    office = pdfdocs._site_office(ctx.conn, wo["site_id"])
+    co = pdfdocs._company(ctx)
+    return {"company_gstin": (office or {}).get("gstin") or co.get("gstin"), "vendor_gstin": v["gstin"], "rate": float(v["gst_rate"] or 0)}
+
+
+def approver(ctx: Ctx, wo: dict, value: Decimal) -> dict | None:
+    """Who approved the order, or who will: {name, designation, pending}. None when it cannot be worked out."""
+    pending = wo["status"] not in (ws.ACTIVE, ws.CLOSED)
+    if not pending:
+        who = wo["decided_by"]
+    elif wo["status"] == ws.PENDING:
+        who = wo["waiting_on"]
+    elif wo["status"] == ws.DRAFT and wo["in_charge_id"] in ctx.members and value > 0:
+        try:
+            r = routing.route(wo["in_charge_id"], value, ctx.members, limits(ctx))
+            who = r.approver.id if r.approver else wo["in_charge_id"]      # no approver: within the PM's own limit
+        except RuleError:
+            return None
+    else:
+        return None
+    m = db.row(ctx.conn, "SELECT m.name, r.name role FROM members m LEFT JOIN roles r ON r.company_id=m.company_id AND r.key=m.role_key WHERE m.id=?", (who,)) if who else None
+    return {"name": m["name"], "designation": m["role"] or "", "pending": pending} if m else None
+
+
 def _detail(ctx: Ctx, a: scope.Access, wo: dict) -> dict:
     rev = _revision(ctx, wo)
     sites, heads, vendors = _lookups(ctx)
@@ -193,20 +233,28 @@ def _detail(ctx: Ctx, a: scope.Access, wo: dict) -> dict:
         "weekly_advance_per_person": float(rev["weekly_advance_per_person"]) if rev["weekly_advance_per_person"] is not None else None,
         "sd_pct": float(rev["sd_pct"]) if rev["sd_pct"] is not None else None, "terms": rev["terms"],
         "vendor_status": vendors[wo["vendor_id"]]["status"],
+        "approver": approver(ctx, wo, value),
         # submitting a draft someone else raised is this person's approval of it, and the screen says so
         "submit_is_approval": wo["status"] == ws.DRAFT and wo["created_by"] != ctx.id,
+        "gst": _gst(ctx, wo),
         "in_charge_id": wo["in_charge_id"], "in_charge_name": _name(ctx, wo["in_charge_id"]),
         "submitted_by_name": _name(ctx, wo["submitted_by"]), "submitted_at": wo["submitted_at"],
         "decided_by_name": _name(ctx, wo["decided_by"]), "decided_at": wo["decided_at"], "last_remarks": wo["last_remarks"],
         "items": [{"id": i["id"], "line_no": i["line_no"], "basis": i["basis"], "basis_name": ws.BASIS_NAMES[i["basis"]],
                    "sub_head_id": i["sub_head_id"], "labour_category_id": i["labour_category_id"],
                    "name": i["sub_head_name"] if i["basis"] == ws.PRW else i["category_name"], "unit": i["unit"],
+                   "hours_per_day": i["hours_per_day"],
                    "quantity": float(i["quantity"]), "rate": float(i["rate"]), "amount": float(ws.amount(i["quantity"], i["rate"]))} for i in items],
         "engineers": [{"member_id": m, "name": _name(ctx, m)} for m in engineers],
         "history": _history(ctx, wo["id"]),
         "warnings": _warnings(ctx, wo, items),
         "actions": _actions(ctx, a, wo, value, limits(ctx)),
     })
+    from . import wo_revisions                     # imported here: it builds on this module
+    out["revisions"] = wo_revisions.history(ctx, wo)
+    out["pending_revision"] = wo_revisions.pending_view(ctx, a, wo)
+    if wo_revisions.may_start(ctx, a, wo):
+        out["actions"].append("revise")
     if wo["status"] == ws.ACTIVE and _table_exists(ctx.conn, "lb_attendance_entries"):
         from . import attendance                   # imported here: attendance is a later layer
         out["provisional_entries"] = attendance.provisional_count(ctx, wo)
@@ -217,6 +265,8 @@ def _detail(ctx: Ctx, a: scope.Access, wo: dict) -> dict:
         out["history"] = [dict(hh, remarks=None) for hh in out["history"]]
         out["terms"] = out["last_remarks"] = None
         out["warnings"] = []
+        out["pending_revision"] = None
+        out["revisions"] = [dict(r, reason=None) for r in out["revisions"]]
     return acc.shaped(a, out, wo["site_id"]) if a.any else out
 
 
@@ -237,7 +287,8 @@ def _warnings(ctx: Ctx, wo: dict, items: list[dict]) -> list[str]:
         others = db.row(ctx.conn, """SELECT COALESCE(SUM(i.quantity), 0) q FROM lb_wo_items i
                                      JOIN lb_wo_revisions r ON r.id=i.revision_id JOIN lb_work_orders w ON w.id=r.wo_id
                                      WHERE i.sub_head_id=? AND w.id<>? AND w.status IN ('pending_approval', 'active')
-                                       AND r.revision_no=(SELECT MAX(revision_no) FROM lb_wo_revisions x WHERE x.wo_id=w.id)""", (i["sub_head_id"], wo["id"]))["q"]
+                                       AND (r.id=w.current_revision_id OR (w.current_revision_id IS NULL
+                                            AND r.revision_no=(SELECT MAX(revision_no) FROM lb_wo_revisions x WHERE x.wo_id=w.id)))""", (i["sub_head_id"], wo["id"]))["q"]
         ordered = Decimal(str(others)) + Decimal(str(i["quantity"]))
         boq = Decimal(str(sub["boq_quantity"]))
         if ordered > boq:
@@ -321,6 +372,12 @@ def _clean_items(ctx: Ctx, raw, work_head_id: str) -> list[dict]:
                 if cid not in cats:
                     raise RuleError("Choose a labour category")
                 item.update(labour_category_id=cid, unit=ws.UNIT_FOR[basis])
+                if basis == ws.NMR:
+                    hours = r.get("hours_per_day")
+                    hours = int(hours) if isinstance(hours, str) and hours.strip().isdigit() and hours.isascii() else hours
+                    if hours not in ws.SHIFT_HOURS or isinstance(hours, bool):
+                        raise RuleError("Choose the hours in one man-day: 8 or 12")
+                    item["hours_per_day"] = hours
         except RuleError as e:
             raise RuleError("Item %d: %s" % (n, e))
         out.append(item)
@@ -330,8 +387,8 @@ def _clean_items(ctx: Ctx, raw, work_head_id: str) -> list[dict]:
 def _write_items(ctx: Ctx, revision_id: str, items: list[dict]) -> Decimal:
     ctx.conn.execute("DELETE FROM lb_wo_items WHERE revision_id=?", (revision_id,))
     for n, i in enumerate(items, 1):
-        ctx.conn.execute("INSERT INTO lb_wo_items(id, revision_id, line_no, basis, sub_head_id, labour_category_id, unit, quantity, rate) VALUES (?,?,?,?,?,?,?,?,?)",
-                         (db.new_id(), revision_id, n, i["basis"], i["sub_head_id"], i["labour_category_id"], i["unit"], inputs.db_num(i["quantity"]), inputs.db_num(i["rate"])))
+        ctx.conn.execute("INSERT INTO lb_wo_items(id, revision_id, line_no, basis, sub_head_id, labour_category_id, unit, quantity, rate, hours_per_day) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                         (db.new_id(), revision_id, n, i["basis"], i["sub_head_id"], i["labour_category_id"], i["unit"], inputs.db_num(i["quantity"]), inputs.db_num(i["rate"]), i.get("hours_per_day")))
     value = ws.total(items)
     if value > MAX_VALUE:
         raise RuleError("The work order value is too large. Check the quantities and rates.")
@@ -362,6 +419,8 @@ def create_draft(ctx: Ctx, data: dict) -> dict:
                      (wid, ctx.company_id, wo["site_id"], wo["work_head_id"], wo["vendor_id"], wo["wo_date"], wo["start_date"], wo["in_charge_id"], '["%s"]' % ctx.id, ctx.id, now, now))
     ctx.conn.execute("INSERT INTO lb_wo_revisions(id, wo_id, revision_no, status, created_at) VALUES (?,?,0,'draft',?)", (rid, wid, now))
     _save_revision(ctx, rid, wo, rev, items)
+    if inputs.flag(data.get("weekly_billing")):
+        ctx.conn.execute("UPDATE lb_work_orders SET weekly_billing=1 WHERE id=?", (wid,))
     core.log(ctx.conn, ENTITY, wid, ctx.id, "Draft created")
     core.emit(ctx, "labour.wo.drafted", ENTITY, wid, ctx.id, ctx.company_id, site_id=site_id)
     return _detail(ctx, a, _wo(ctx, wid))
@@ -396,6 +455,8 @@ def update_draft(ctx: Ctx, wo_id: str, data: dict) -> dict:
     ctx.conn.execute("UPDATE lb_work_orders SET work_head_id=?, vendor_id=?, wo_date=?, start_date=?, in_charge_id=?, updated_at=? WHERE id=?",
                      (wo["work_head_id"], wo["vendor_id"], wo["wo_date"], wo["start_date"], wo["in_charge_id"], core.now(), cur["id"]))
     new_value = _save_revision(ctx, cur_rev["id"], wo, rev, items)
+    if "weekly_billing" in data:
+        ctx.conn.execute("UPDATE lb_work_orders SET weekly_billing=? WHERE id=?", (1 if inputs.flag(data["weekly_billing"]) else 0, cur["id"]))
     core.add_involved(ctx.conn, "lb_work_orders", cur["id"], ctx.id)
     old_value = Decimal(str(cur_rev["value"]))
     changed = "Value Rs. %s, was Rs. %s" % (core.inr(new_value), core.inr(old_value)) if new_value != old_value else None
@@ -440,6 +501,8 @@ def _complete(ctx: Ctx, wo: dict, rev: dict, items: list[dict]) -> None:
         if value is None or value == "":
             raise RuleError("%s is required" % label)
     ws.check_items(items)
+    if wo.get("weekly_billing") and not any(i["basis"] == ws.NMR for i in items):
+        raise RuleError("Weekly billing is for daily-wage labour: add a manpower item, or switch weekly billing off")
     wh = db.row(ctx.conn, "SELECT status FROM lb_work_heads WHERE id=?", (wo["work_head_id"],))
     if wh["status"] != "active":
         raise RuleError("This work head is closed: no new work order can be raised on it")
@@ -447,6 +510,8 @@ def _complete(ctx: Ctx, wo: dict, rev: dict, items: list[dict]) -> None:
     if vendor["status"] == "blocked":
         raise RuleError("%s is blocked and cannot be given a work order" % vendor["name"])
     for i in items:
+        if i["basis"] == ws.NMR and i["hours_per_day"] not in ws.SHIFT_HOURS:
+            raise RuleError("%s: say whether one man-day is 8 or 12 hours" % i["category_name"])
         if i["basis"] == ws.PRW and not db.row(ctx.conn, "SELECT 1 FROM lb_sub_heads WHERE id=? AND active=1", (i["sub_head_id"],)):
             raise RuleError("%s is no longer in use: remove it from the work order" % i["sub_head_name"])
         if i["basis"] != ws.PRW and not db.row(ctx.conn, "SELECT 1 FROM lb_labour_categories WHERE id=? AND active=1", (i["labour_category_id"],)):

@@ -36,7 +36,7 @@ class Case(LabourCase):
         self.wo = self.order(self.vendor, self.wh, ["se1"])
 
     def order(self, vendor, wh, engineers):
-        items = [{"basis": "prw", "sub_head_id": self.sub, "quantity": 100, "rate": 300}, {"basis": "nmr", "labour_category_id": self.carp, "quantity": 50, "rate": 900}]
+        items = [{"basis": "prw", "sub_head_id": self.sub, "quantity": 100, "rate": 300}, {"basis": "nmr", "hours_per_day": 8, "labour_category_id": self.carp, "quantity": 50, "rate": 900}]
         d = wo.create_draft(self.as_("qs"), {"site_id": "cif", "work_head_id": wh, "vendor_id": vendor, "wo_date": day(-3), "start_date": day(-3), "validity_months": 6,
                                              "expected_strength": 12, "weekly_advance_per_person": 1500, "sd_pct": 5, "in_charge_id": "pm", "items": items})
         w = wo.submit(self.as_("pm"), d["id"])["id"]
@@ -377,6 +377,44 @@ class Hardening(Case):
             vendors.update_vendor(self.as_("qs"), v2, {"name": "Mandal", "mobile": "9848000101"})              # a copy of another vendor
         with self.assertRaises(RuleError):
             wo.create_draft(self.as_("qs"), {"site_id": "cif", "work_head_id": self.wh, "vendor_id": v2, "items": [{"basis": "prw", "sub_head_id": self.sub, "quantity": 99999999, "rate": 99999999}]})
+
+
+class Changes22Dec(Case):
+    """Murali's review notes of 22 Dec 2026."""
+
+    def test_a_manpower_line_says_whether_a_man_day_is_8_or_12_hours(self):
+        base = {"site_id": "cif", "work_head_id": self.wh, "vendor_id": self.vendor}
+        for bad in (None, 10, "x", True, 0):
+            with self.assertRaises(RuleError):
+                wo.create_draft(self.as_("qs"), dict(base, items=[{"basis": "nmr", "labour_category_id": self.carp, "quantity": 5, "rate": 900, "hours_per_day": bad}]))
+        d = wo.create_draft(self.as_("qs"), dict(base, items=[{"basis": "nmr", "labour_category_id": self.carp, "quantity": 5, "rate": 900, "hours_per_day": "12"}]))
+        self.assertEqual(d["items"][0]["hours_per_day"], 12)
+        self.assertEqual(att.my_day(self.as_("se1"), "cif", day())["work_orders"][0]["nmr_hours"], {self.carp: 8})
+        self.assertEqual(wo.get_work_order(self.as_("pm"), self.wo)["items"][0]["hours_per_day"], None)       # a piece rate line has none
+
+    def test_project_and_vendor_show_their_work_orders(self):
+        team.set_global_role(self.as_("admin"), {"member_id": "acc", "role": "accounts", "on": True})
+        p = team.get_project(self.as_("md"), "cif")
+        self.assertEqual([(w["number"], w["vendor"]) for w in p["work_orders"]], [("CIF/WO/001", "Mandal")])
+        self.assertEqual(team.get_project(self.as_("md"), "zpb")["work_orders"], [])
+        v = vendors.get_vendor(self.as_("acc"), self.vendor)
+        self.assertEqual(([w["number"] for w in v["work_orders"]], v["sites"]), (["CIF/WO/001"], [{"site_id": "cif", "code": "CIF"}]))
+        names = masters.add_work_head_name(self.as_("acc"), {"name": "Glazing"})          # typed while adding a vendor
+        self.assertEqual(names["name"], "Glazing")
+        self.assertIn("Waterproofing", [n["name"] for n in masters.work_head_names(self.as_("md"))])
+
+    def test_what_waits_on_a_person_comes_as_one_list_for_the_dashboard(self):
+        from app.labour import inbox
+        team.set_limit(self.as_("admin"), {"member_id": "pm", "wo_limit": 1000})
+        team.set_limit(self.as_("admin"), {"member_id": "ops", "wo_limit": 1000000})
+        d = wo.create_draft(self.as_("qs"), {"site_id": "cif", "work_head_id": self.wh, "vendor_id": self.vendor, "wo_date": day(), "start_date": day(), "validity_months": 6, "expected_strength": 5,
+                                             "weekly_advance_per_person": 1500, "sd_pct": 5, "in_charge_id": "pm", "items": [{"basis": "prw", "sub_head_id": self.sub, "quantity": 10, "rate": 300}]})
+        w = wo.submit(self.as_("pm"), d["id"])
+        self.entry()
+        self.assertEqual([(r["kind"], r["number"], r["value"], r["who"]) for r in inbox.waiting(self.as_("ops"))], [("Labour work order", "CIF/WO/002", 3000.0, "Project Manager")])
+        mine = inbox.waiting(self.as_("pm"))
+        self.assertEqual([(r["kind"], r["what"], r["href"]) for r in mine], [("Daily labour report", "1 entry to confirm", "#/labour/dlr/cif/" + day())])
+        self.assertEqual(inbox.waiting(self.as_("se1")), [])
 
 
 class Register(Case):

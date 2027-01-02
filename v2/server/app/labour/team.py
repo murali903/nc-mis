@@ -71,7 +71,8 @@ def status(ctx: Ctx) -> dict:
         "projects": [{"site_id": sid, "code": sites[sid]["code"], "name": sites[sid]["name"], "role": role,
                       "role_name": scope.ROLE_NAMES[role]} for sid, role in a.project_roles.items() if sid in sites],
         "can": {"setup": a.can(scope.SETUP), "see_projects": a.can(scope.PROJECT_VIEW), "see_vendors": a.can(scope.VENDOR_VIEW),
-                "see_masters": a.can(scope.MASTERS_VIEW), "enter": a.can(scope.ENTRY_ENTER), "board": a.can(scope.DLR_VIEW)},
+                "see_masters": a.can(scope.MASTERS_VIEW), "enter": a.can(scope.ENTRY_ENTER), "board": a.can(scope.DLR_VIEW), "pay": a.can(scope.PAY_VIEW),
+                "tally": a.can(scope.TALLY_VIEW)},
         "today": core.today().isoformat(),
     }
 
@@ -95,7 +96,10 @@ def list_projects(ctx: Ctx) -> list[dict]:
 def get_project(ctx: Ctx, site_id: str) -> dict:
     a = acc.load(ctx)
     acc.need(a, scope.PROJECT_VIEW, site_id, "see this project")
-    return _project(ctx, _site(ctx, site_id), _team(ctx, site_id))
+    out = _project(ctx, _site(ctx, site_id), _team(ctx, site_id))
+    from . import work_orders                       # imported here: work_orders imports this module
+    out["work_orders"] = [w for w in work_orders.list_work_orders(ctx)["work_orders"] if w["site_id"] == out["id"]]
+    return out
 
 
 def people(ctx: Ctx) -> dict:

@@ -1,6 +1,8 @@
 // Labour vendors (contractors): one list shared by every project.
 // PM, QS and Accounts edit the general details; only Accounts edits tax, bank, Tally and status.
-import { h, mount, GET, POST, PUT, run, icon, modal, field, select, section, pageHead, listTable } from '../lib.js';
+import { h, mount, GET, POST, PUT, run, icon, inr, modal, field, select, section, pageHead, listTable } from '../lib.js';
+
+const woHref = (id) => '#/labour/work-orders/' + id;
 
 export const vendorRoutes = [['/labour/vendors', vendorsPage]];
 
@@ -11,9 +13,19 @@ const group = (label, kids, hint) => h('div', { class: 'field' }, h('span', null
 async function vendorsPage() {
   const view = h('div');
   let data = await GET('/labour/vendors');
+  const tag = () => data.vendors.forEach((v) => { v._gst = v.gst_registered ? 'GST registered' : 'Not registered'; });
+  tag();
+  let trade = '';
+  const tradePick = () => {
+    const names = [...new Set(data.vendors.flatMap((v) => v.trade_names))].sort();
+    const sel = select([['', 'All trades']].concat(names.map((t) => [t, t])), trade, { 'aria-label': 'Trade', style: 'max-width:220px' });
+    sel.addEventListener('change', () => { trade = sel.value; draw(); });
+    return names.length > 1 ? h('div', { style: 'margin-bottom:10px;display:flex;gap:8px;align-items:center' }, h('span', { class: 'muted small' }, 'Trade'), sel) : null;
+  };
   const draw = () => mount(view, 
     pageHead('Labour vendors', 'Labour contractors, shared by every project. A new vendor stays Incomplete until Accounts fills its tax and Tally details.',
       data.can.add ? h('button', { class: 'btn primary', onclick: () => vendorDialog(null) }, icon('plus', 16), 'Add a vendor') : null),
+    tradePick(),
     listTable({
       columns: [
         { key: 'code', label: 'Code' },
@@ -23,8 +35,9 @@ async function vendorsPage() {
         { key: 'pan', label: 'PAN', render: (v) => v.pan || h('span', { class: 'muted' }, 'Not set') },
         { key: 'status', label: 'Status', render: (v) => [statusBadge(v), v.status === 'incomplete' && v.missing.length ? h('div', { class: 'muted small' }, 'Needs: ' + v.missing.join(', ')) : null], csv: (v) => v.status_name },
       ],
-      rows: data.vendors, searchKeys: ['code', 'name', 'contact_person', 'mobile', 'pan'], csvName: 'labour-vendors',
-      filters: [{ key: 'status', label: 'All statuses', options: data.statuses }],
+      rows: data.vendors.filter((v) => !trade || v.trade_names.includes(trade)), searchKeys: ['code', 'name', 'contact_person', 'mobile', 'pan'], csvName: 'labour-vendors', filterKey: 'labour-vendors',
+      filters: [{ key: 'status', label: 'All statuses', options: data.statuses },
+        { key: '_gst', label: 'GST: any', options: [['GST registered', 'GST registered'], ['Not registered', 'Not GST registered']] }],
       onRow: (v) => vendorDialog(v), empty: 'No labour vendors yet.',
     }));
 
@@ -36,8 +49,33 @@ async function vendorsPage() {
     const trades = new Set(v ? v.trades : []);
     const tradeBoxes = data.trades.map(([id, label]) => h('label', { class: 'inline-check' },
       h('input', { type: 'checkbox', checked: trades.has(id), disabled: !g, onchange: (e) => { e.target.checked ? trades.add(id) : trades.delete(id); } }), ' ' + label));
+    const tradeList = h('div', { class: 'chips' }, tradeBoxes);
+    const newTrade = h('input', { maxlength: 80, placeholder: 'A trade not in the list', style: 'max-width:240px' });
+    const addTrade = h('button', { class: 'btn sm', type: 'button' }, icon('plus', 14), 'Add trade');
+    addTrade.onclick = () => run(addTrade, async () => {
+      if (!newTrade.value.trim()) throw new Error('Type the name of the trade');
+      const t = await POST('/labour/work-head-names', { name: newTrade.value });
+      if (!data.trades.some(([id]) => id === t.id)) {
+        data.trades.push([t.id, t.name]);
+        tradeList.append(h('label', { class: 'inline-check' }, h('input', { type: 'checkbox', checked: true, onchange: (e) => { e.target.checked ? trades.add(t.id) : trades.delete(t.id); } }), ' ' + t.name));
+      }
+      trades.add(t.id); newTrade.value = '';
+    });
     const body = [h('div', { class: 'form-grid' }, field('Vendor name', name, { required: true }), field('Contact person', contact), field('Mobile', mobile, { required: true })),
-      field('Address', address), group('Trades', tradeBoxes.length ? h('div', { class: 'chips' }, tradeBoxes) : h('span', { class: 'muted' }, 'No work head names yet. They appear here once a project has work heads.'))];
+      field('Address', address), group('Trades', [tradeList, g ? h('div', { style: 'display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap' }, newTrade, addTrade) : null])];
+    const links = h('div');
+    if (v) GET('/labour/vendors/' + v.id).then((d) => {          // what this vendor is tied to: its work orders and, through them, the projects
+      const wos = d.work_orders || [];
+      mount(links, h('h4', { style: 'margin:18px 0 8px' }, 'Work orders (' + wos.length + ')'),
+        wos.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('tbody', null, wos.map((w) => h('tr', { style: 'cursor:pointer', onclick: () => { m.close(); location.hash = woHref(w.id); } },
+          h('td', null, h('strong', null, w.number || 'Draft')), h('td', null, w.project_code), h('td', null, w.work_head), h('td', { class: 'num' }, w.value == null ? '' : inr(w.value)), h('td', null, w.status_name))))))
+          : h('p', { class: 'muted' }, 'No work orders yet.'),
+        h('h4', { style: 'margin:18px 0 8px' }, 'Projects'), (d.sites || []).length ? h('div', { class: 'chips' }, d.sites.map((s) => h('span', { class: 'chip' }, s.code))) : h('p', { class: 'muted' }, 'Not working on any project yet.'),
+        h('h4', { style: 'margin:18px 0 8px' }, 'Payments (' + (d.payments || []).length + ')'),
+        (d.payments || []).length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('tbody', null, d.payments.map((a) => h('tr', null, h('td', null, h('strong', null, a.reference)), h('td', null, a.number),
+          h('td', { class: 'num' }, inr(a.paid_amount == null ? a.amount : a.paid_amount)), h('td', null, a.status === 'paid' ? 'Paid ' + a.pay_date : 'Approved, to be paid'))))))
+          : h('p', { class: 'muted' }, 'No payments to this vendor yet.'));
+    }).catch(() => {});
     let acc = null;
     if (v) {
       const pan = input(v.pan, { maxlength: 10, placeholder: 'ABCDE1234F' }, a), tds = input(v.tds_rate, { type: 'number', min: 0, max: 100, step: 'any' }, a);
@@ -62,6 +100,7 @@ async function vendorsPage() {
       body.push(h('p', { class: 'muted' }, 'Accounts is told about the new vendor and fills its PAN, TDS rate, bank and Tally details.'));
     }
     const save = h('button', { class: 'btn primary' }, v ? 'Save' : 'Add vendor');
+    body.push(links);
     const m = modal({ title: v ? v.code + ' · ' + v.name : 'Add a labour vendor', wide: true, body: h('div', null, body),
       actions: [h('button', { class: 'btn', onclick: () => m.close() }, g || a ? 'Cancel' : 'Close'), g || a ? save : null] });
     save.onclick = () => run(save, async () => {
@@ -73,7 +112,7 @@ async function vendorsPage() {
         if (acc.bank) Object.assign(out, { bank_account_name: acc.bank.name.value, bank_account_no: acc.bank.no.value, bank_ifsc: acc.bank.ifsc.value, bank_name: acc.bank.bank.value });
       }
       v ? await PUT('/labour/vendors/' + v.id, out) : await POST('/labour/vendors', out);
-      data = await GET('/labour/vendors'); m.close(); draw();
+      data = await GET('/labour/vendors'); tag(); m.close(); draw();
     }, 'Saved');
   }
   draw();

@@ -35,17 +35,18 @@ class Masters(LabourCase):
     def test_pm_and_qs_add_work_heads_and_the_name_joins_the_company_list(self):
         masters.add_work_head(self.as_("pm"), "cif", {"name": "Brickwork", "description": "Blocks A and B"})
         self.assertEqual([w["name"] for w in masters.work_heads(self.as_("pm"), "cif")["work_heads"]], ["Brickwork", "Shuttering"])
-        self.assertEqual([n["name"] for n in masters.work_head_names(self.as_("md"))], ["Brickwork", "Shuttering"])
+        names = [n["name"] for n in masters.work_head_names(self.as_("md"))]
+        self.assertEqual((len(names), "Brickwork" in names, names.count("Shuttering")), (13, True, 1))      # the twelve standard trades and the new one
 
     def test_same_name_in_different_capitals_is_one_name_and_one_work_head_per_project(self):
         with self.assertRaises(RuleError):
             masters.add_work_head(self.as_("pm"), "cif", {"name": "  shuttering "})
-        self.assertEqual(len(masters.work_head_names(self.as_("md"))), 1)
+        self.assertEqual(len(masters.work_head_names(self.as_("md"))), 12)
 
     def test_same_trade_on_another_project_reuses_the_name(self):
         team.set_team_member(self.as_("admin"), "zpb", {"member_id": "pm", "role": "pm"})
         masters.add_work_head(self.as_("pm"), "zpb", {"name": "SHUTTERING"})
-        self.assertEqual(len(masters.work_head_names(self.as_("md"))), 1)
+        self.assertEqual(len(masters.work_head_names(self.as_("md"))), 12)
 
     def test_who_may_not_change_work_heads(self):
         for who in ("se1", "md", "acc", "admin", "out"):

@@ -346,16 +346,22 @@ export function droppedTabs({ route, query, rows, isDropped, label, table }) {
     table(dropped ? gone : rows.filter((r) => !isDropped(r)), dropped));
 }
 
-export function listTable({ columns, rows, filters = [], searchKeys = [], empty: emptyMsg, csvName, onRow, initialSort, dateKey, dateLabel }) {
+export function listTable({ columns, rows, filters = [], searchKeys = [], empty: emptyMsg, csvName, onRow, initialSort, dateKey, dateLabel, filterKey }) {
   const state = { q: '', sort: initialSort || null, dir: 1, filter: {} };
+  // filterKey: a name under which the chosen filters are kept for this browser tab, so coming back to the page shows the same view
+  if (filterKey) { try { state.filter = JSON.parse(sessionStorage.getItem('mis_filter_' + filterKey) || '{}') || {}; } catch (e) { state.filter = {}; } }
+  const keep = () => { if (filterKey) { try { sessionStorage.setItem('mis_filter_' + filterKey, JSON.stringify(state.filter)); } catch (e) { /* full */ } } };
   let range = ['', ''];
   const period = dateKey ? periodPicker((v) => { range = v.range; draw(); }, { remember: csvName || dateKey, label: dateLabel || 'Period' }) : null;
   if (period) range = period.value().range;
   const body = h('tbody'); const count = h('span', { class: 'muted small' });
   const search = h('input', { type: 'search', class: 'search', placeholder: 'Search', 'aria-label': 'Search' });
   const selects = filters.map((f) => {
-    const s = select([['', f.label]].concat(f.options), '', { 'aria-label': f.label });
-    s.addEventListener('change', () => { state.filter[f.key] = s.value; draw(); });
+    const had = state.filter[f.key];
+    const known = had && f.options.some((o) => String(o[0]) === String(had));          // a remembered choice that is no longer on offer is dropped
+    if (had && !known) delete state.filter[f.key];
+    const s = select([['', f.label]].concat(f.options), known ? had : '', { 'aria-label': f.label });
+    s.addEventListener('change', () => { state.filter[f.key] = s.value; keep(); draw(); });
     return s;
   });
   const val = (r, c) => (c.sortValue ? c.sortValue(r) : r[c.key]);

@@ -41,6 +41,16 @@ WO_ASSIGN = "wo.assign_engineers"
 ENTRY_ENTER = "entry.enter"
 ENTRY_ON_BEHALF = "entry.on_behalf"
 DLR_VIEW = "dlr.view"                            # the DLR register and status board
+PAY_VIEW = "pay.view"                            # weekly payment lists and advance ledgers
+PAY_PREPARE = "pay.prepare"                      # generate a list, edit its rows while it is a draft
+PAY_PM_APPROVE = "pay.pm_approve"
+PAY_FINAL = "pay.final"                          # final approval of a list; decide an ad hoc advance
+PAY_MARK_PAID = "pay.mark_paid"
+ADVANCE_REQUEST = "advance.request"
+BILL_PREPARE = "bill.prepare"                    # make an RA bill, fill it, submit it
+BILL_CERTIFY = "bill.certify"
+SD_REQUEST = "sd.request_release"
+TALLY_VIEW = "tally.view"                        # the payables queue, the register of payments and the import log (importing itself needs PAY_MARK_PAID)
 
 _EVERYONE_BUT_SITE = {MANAGING_PARTNER, PM, QS, ACCOUNTS, VIEWER, BACKUP_APPROVER, ADMIN}
 ALLOWED: Dict[str, FrozenSet[str]] = {k: frozenset(v) for k, v in {
@@ -59,6 +69,16 @@ ALLOWED: Dict[str, FrozenSet[str]] = {k: frozenset(v) for k, v in {
     ENTRY_ENTER: {SITE_ENGINEER, QS, PM},
     ENTRY_ON_BEHALF: {QS, PM},
     DLR_VIEW: _EVERYONE_BUT_SITE,
+    PAY_VIEW: {MANAGING_PARTNER, PM, QS, ACCOUNTS, VIEWER, BACKUP_APPROVER},
+    PAY_PREPARE: {QS, PM},
+    PAY_PM_APPROVE: {PM},
+    PAY_FINAL: {MANAGING_PARTNER},
+    PAY_MARK_PAID: {ACCOUNTS},
+    ADVANCE_REQUEST: {PM},
+    BILL_PREPARE: {QS, PM},
+    BILL_CERTIFY: {PM},
+    SD_REQUEST: {PM},
+    TALLY_VIEW: {ACCOUNTS, MANAGING_PARTNER, BACKUP_APPROVER, VIEWER, ADMIN},      # the administrator, to roll back an import
 }.items()}
 
 # Roles whose holders never receive a rupee value, and those who may see vendor bank details.

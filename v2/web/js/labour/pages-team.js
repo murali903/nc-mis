@@ -3,6 +3,9 @@ import { h, mount, GET, PUT, run, icon, inr, fdate, modal, field, select, sectio
 import { L, ROLE_NAMES, canSetup } from './state.js';
 import { workHeadsCard } from './pages-masters.js';
 
+// the values of one column, for a filter's choices
+const uniq = (rows, key) => [...new Set(rows.map((r) => r[key]).filter((v) => v != null && v !== ''))].sort().map((c) => [c, c]);
+
 // '/labour' is kept as an older address of the project list
 export const teamRoutes = [['/labour', home], ['/labour/projects', home], ['/labour/projects/:id', project], ['/labour/setup', setup]];
 
@@ -11,13 +14,15 @@ const statusBadge = (p) => h('span', { class: 'badge ' + (STATUS_TONE[p.status] 
 // A labelled group of controls that carry their own labels. (field() wraps everything in one <label>,
 // which would make a click anywhere in the group tick its first box.)
 const group = (label, kids, hint) => h('div', { class: 'field' }, h('span', null, label), kids, hint ? h('small', null, hint) : null);
+const woHref = (id) => '#/labour/work-orders/' + id;
+const woNewHref = () => '#/labour/work-orders/new';
 const chips = (items) => h('div', { class: 'chips' }, items.map((t) => h('span', { class: 'chip' }, t)));
 
 // ---------------------------------------------------------------- home: my projects
 async function home() {
   const s = L.status;
   const mine = s.projects || [];
-  const head = pageHead('Labour projects', 'Work orders, daily labour entry and the DLR, project by project.');
+  const head = pageHead('Projects', 'The same projects (sites) as the rest of the system, with their labour team and work orders.');
   const who = [].concat(s.admin ? ['Admin'] : [], (s.global_roles || []).map((r) => ROLE_NAMES[r] || r));
   const standing = section('Your role',
     who.length ? h('p', null, 'Across all projects: ', chips(who)) : null,
@@ -35,11 +40,12 @@ async function home() {
       { key: 'team', label: 'Team', sortable: false, render: (p) => (count(p, 'pm') + count(p, 'qs') + count(p, 'site_engineer'))
         ? count(p, 'pm') + ' PM, ' + count(p, 'qs') + ' QS, ' + count(p, 'site_engineer') + ' engineers' : h('span', { class: 'muted' }, 'Nobody assigned'), csv: (p) => count(p, 'pm') + '/' + count(p, 'qs') + '/' + count(p, 'site_engineer') },
     ],
-    rows: projects, searchKeys: ['code', 'name', 'client'], csvName: 'labour-projects',
+    rows: projects, searchKeys: ['code', 'name', 'client'], csvName: 'projects', filterKey: 'labour-projects',
+    filters: [{ key: 'status_name', label: 'All statuses', options: uniq(projects, 'status_name') }, { key: 'client', label: 'All clients', options: uniq(projects, 'client') }],
     onRow: (p) => { location.hash = '#/labour/projects/' + p.id; },
     empty: 'No projects yet. Projects are the sites set up under Sites and offices.',
   });
-  return h('div', null, head, standing, section('All projects you can see', table));
+  return h('div', null, head, section('All projects', table), standing);
 }
 
 // ---------------------------------------------------------------- one project: labour fields and team
@@ -63,8 +69,19 @@ async function project({ id }) {
         rows, searchKeys: ['name', 'role_name'], onRow: setupOk ? (m) => memberDialog(proj, people, draw, m) : null,
       }) : empty('Nobody assigned yet', setupOk ? 'Add the project manager, QS and site engineers for this project.' : 'The administrator assigns the team.'),
       setupOk ? h('button', { class: 'btn primary sm', style: 'margin-top:12px', onclick: () => memberDialog(proj, people, draw, null) }, icon('plus', 15), 'Add a person') : null);
-    mount(view, h('a', { class: 'back', href: '#/labour/projects' }, 'All labour projects'),
-      pageHead(proj.code + ' · ' + proj.name, 'Labour details, work heads and team'), details, heads, team);
+    const orders = proj.work_orders || p.work_orders || [];
+    const canDraft = (L.status.projects || []).some((x) => x.site_id === proj.id && x.role !== 'site_engineer');
+    const wos = section('Work orders (' + orders.length + ')',
+      orders.length ? listTable({
+        columns: [{ key: 'number', label: 'Work order', render: (w) => h('strong', null, w.number || 'Draft') }, { key: 'vendor', label: 'Vendor' }, { key: 'work_head', label: 'Work head' },
+          { key: 'value', label: 'Value', cls: 'num', render: (w) => (w.value == null ? '' : inr(w.value)) },
+          { key: 'status_name', label: 'Status', render: (w) => h('span', { class: 'badge ' + ({ active: 'success', pending_approval: 'warn', expired: 'danger', draft: 'neutral' }[w.shown_status] || 'neutral') }, w.status_name) },
+          { key: 'expiry_date', label: 'Valid until', render: (w) => (w.expiry_date ? fdate(w.expiry_date) : '') }],
+        rows: orders, searchKeys: ['number', 'vendor', 'work_head'], onRow: (w) => { location.hash = woHref(w.id); },
+      }) : empty('No work orders on this project yet', 'A work order is raised for one vendor under one work head.'),
+      canDraft ? h('a', { class: 'btn primary sm', style: 'margin-top:12px', href: woNewHref() }, icon('plus', 15), 'New work order') : null);
+    mount(view, h('a', { class: 'back', href: '#/labour/projects' }, 'All projects'),
+      pageHead(proj.code + ' · ' + proj.name, 'Work orders, work heads, labour details and team'), details, wos, heads, team);
   };
   draw(p);
   return view;

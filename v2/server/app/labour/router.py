@@ -14,7 +14,7 @@ from fastapi.responses import Response
 
 from .. import db
 from ..core import NotFound
-from . import access, attendance, dlr, masters, pdf, register as reg, reminders, sheets, team, vendors, work_orders
+from . import access, attendance, bills, dlr, home, inbox, masters, payments, wo_revisions, pdf, register as reg, reminders, sheets, tally, team, vendors, weekly, whatsapp, work_orders
 
 PREFIX = "/api/labour"
 
@@ -31,6 +31,10 @@ def register(app: FastAPI, app_read, app_write) -> None:
     @app.get(PREFIX + "/status")
     def labour_status(request: Request):
         return app_read(request, team.status)
+
+    @app.get(PREFIX + "/waiting")
+    def labour_waiting(request: Request):
+        return read(request, inbox.waiting)
 
     @app.get(PREFIX + "/projects")
     def labour_projects(request: Request):
@@ -171,6 +175,11 @@ def register(app: FastAPI, app_read, app_write) -> None:
         "take-over": lambda ctx, wo_id, d: work_orders.take_over(ctx, wo_id, d.get("remarks")),
         "cancel": lambda ctx, wo_id, d: work_orders.cancel(ctx, wo_id, d.get("remarks")),
         "attach-provisional": lambda ctx, wo_id, d: attendance.attach_provisional(ctx, wo_id),
+        "revision-submit": lambda ctx, wo_id, d: wo_revisions.submit(ctx, wo_id),
+        "revision-approve": lambda ctx, wo_id, d: wo_revisions.approve(ctx, wo_id, d.get("remarks")),
+        "revision-return": lambda ctx, wo_id, d: wo_revisions.send_back(ctx, wo_id, d.get("remarks")),
+        "revision-discard": lambda ctx, wo_id, d: wo_revisions.discard(ctx, wo_id),
+        "weekly-billing": lambda ctx, wo_id, d: weekly.set_weekly(ctx, wo_id, d),
     }
 
     @app.post(PREFIX + "/work-orders/{wo_id}/{action}")
@@ -179,6 +188,18 @@ def register(app: FastAPI, app_read, app_write) -> None:
         if not act:
             raise NotFound("Unknown action")
         return write(request, lambda ctx: act(ctx, wo_id, data))
+
+    @app.get(PREFIX + "/work-orders/{wo_id}/money")
+    def labour_work_order_money(wo_id: str, request: Request):
+        return read(request, lambda ctx: tally.work_order_money(ctx, wo_id))
+
+    @app.get(PREFIX + "/work-orders/{wo_id}/weekly")
+    def labour_work_order_weekly(wo_id: str, request: Request):
+        return read(request, lambda ctx: weekly.statement(ctx, wo_id))
+
+    @app.put(PREFIX + "/work-orders/{wo_id}/revision")
+    def labour_work_order_revision(wo_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: wo_revisions.save_draft(ctx, wo_id, data))
 
     @app.put(PREFIX + "/work-orders/{wo_id}/engineers")
     def labour_work_order_engineers(wo_id: str, request: Request, data: dict = Body(...)):
@@ -238,6 +259,10 @@ def register(app: FastAPI, app_read, app_write) -> None:
     def labour_dlr_unconfirm(site_id: str, day: str, request: Request):
         return write(request, lambda ctx: dlr.unconfirm(ctx, site_id, day))
 
+    @app.post(PREFIX + "/entries/{entry_id}/return")
+    def labour_entry_return(entry_id: str, request: Request, data: dict = Body(default={})):
+        return write(request, lambda ctx: dlr.return_entry(ctx, entry_id, data))
+
     @app.post(PREFIX + "/revisions")
     def labour_revision_request(request: Request, data: dict = Body(...)):
         return write(request, lambda ctx: dlr.request_revision(ctx, data))
@@ -277,6 +302,203 @@ def register(app: FastAPI, app_read, app_write) -> None:
         return Response(content=blob, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={
             "Content-Disposition": 'attachment; filename="%s.xlsx"' % name, "Cache-Control": "no-store"})
 
+    # ------------------------------------------------------------------ weekly payment lists and advances
+    @app.get(PREFIX + "/payments")
+    def labour_payments(request: Request):
+        return read(request, payments.list_lists)
+
+    @app.get(PREFIX + "/payments/preview/{site_id}")
+    def labour_payment_preview(site_id: str, request: Request):
+        return read(request, lambda ctx: payments.preview(ctx, site_id))
+
+    @app.post(PREFIX + "/payments")
+    def labour_payment_generate(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: payments.generate(ctx, data))
+
+    @app.get(PREFIX + "/payments/{list_id}")
+    def labour_payment_list(list_id: str, request: Request):
+        return read(request, lambda ctx: payments.get_list(ctx, list_id))
+
+    @app.delete(PREFIX + "/payments/{list_id}")
+    def labour_payment_discard(list_id: str, request: Request):
+        return write(request, lambda ctx: payments.discard(ctx, list_id))
+
+    pay_actions = {
+        "regenerate": lambda ctx, i, d: payments.regenerate(ctx, i),
+        "pm-approve": lambda ctx, i, d: payments.pm_approve(ctx, i, d.get("remarks")),
+        "approve": lambda ctx, i, d: payments.final_approve(ctx, i, d.get("remarks")),
+        "return": lambda ctx, i, d: payments.send_back(ctx, i, d.get("remarks")),
+    }
+
+    @app.post(PREFIX + "/payments/{list_id}/{action}")
+    def labour_payment_action(list_id: str, action: str, request: Request, data: dict = Body(default={})):
+        act = pay_actions.get(action)
+        if not act:
+            raise NotFound("Unknown action")
+        return write(request, lambda ctx: act(ctx, list_id, data))
+
+    @app.put(PREFIX + "/payment-rows/{row_id}")
+    def labour_payment_row(row_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: payments.update_row(ctx, row_id, data))
+
+    @app.get(PREFIX + "/payments/{list_id}/pdf")
+    def labour_payment_pdf(list_id: str, request: Request, download: int = 0):
+        blob, name = read(request, lambda ctx: pdf.payment_list_pdf(ctx, list_id))
+        return Response(content=blob, media_type="application/pdf", headers={
+            "Content-Disposition": '%s; filename="%s.pdf"' % ("attachment" if download else "inline", name), "Cache-Control": "no-store"})
+
+    @app.get(PREFIX + "/payments/{list_id}/excel")
+    def labour_payment_excel(list_id: str, request: Request):
+        blob, name = read(request, lambda ctx: pdf.payment_list_xlsx(ctx, list_id))
+        return Response(content=blob, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={
+            "Content-Disposition": 'attachment; filename="%s.xlsx"' % name, "Cache-Control": "no-store"})
+
+    @app.get(PREFIX + "/work-orders/{wo_id}/advances")
+    def labour_advance_ledger(wo_id: str, request: Request):
+        return read(request, lambda ctx: payments.ledger(ctx, wo_id))
+
+    @app.post(PREFIX + "/advances")
+    def labour_advance_request(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: payments.request_advance(ctx, data))
+
+    @app.post(PREFIX + "/advances/{advance_id}/{action}")
+    def labour_advance_action(advance_id: str, action: str, request: Request, data: dict = Body(default={})):
+        if action not in ("approve", "reject", "paid", "cancel"):
+            raise NotFound("Unknown action")
+        if action == "cancel":
+            return write(request, lambda ctx: payments.cancel_advance(ctx, advance_id, data.get("remarks")))
+        if action == "paid":
+            return write(request, lambda ctx: payments.mark_paid(ctx, advance_id, data))
+        return write(request, lambda ctx: payments.decide_advance(ctx, advance_id, action == "approve", data.get("remarks")))
+
+    # ------------------------------------------------------------------ RA bills and security deposit
+    @app.get(PREFIX + "/bills")
+    def labour_bills(request: Request):
+        return read(request, bills.list_bills)
+
+    @app.post(PREFIX + "/bills")
+    def labour_bill_create(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: bills.create(ctx, data))
+
+    @app.get(PREFIX + "/work-orders/{wo_id}/bills")
+    def labour_work_order_bills(wo_id: str, request: Request):
+        return read(request, lambda ctx: bills.for_work_order(ctx, wo_id))
+
+    @app.get(PREFIX + "/bills/{bill_id}")
+    def labour_bill(bill_id: str, request: Request):
+        return read(request, lambda ctx: bills.get_bill(ctx, bill_id))
+
+    @app.put(PREFIX + "/bills/{bill_id}")
+    def labour_bill_update(bill_id: str, request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: bills.update(ctx, bill_id, data))
+
+    @app.delete(PREFIX + "/bills/{bill_id}")
+    def labour_bill_delete(bill_id: str, request: Request):
+        return write(request, lambda ctx: bills.delete_draft(ctx, bill_id))
+
+    bill_actions = {
+        "submit": lambda ctx, i, d: bills.submit(ctx, i),
+        "certify": lambda ctx, i, d: bills.certify(ctx, i),
+        "approve": lambda ctx, i, d: bills.approve(ctx, i),
+        "return": lambda ctx, i, d: bills.send_back(ctx, i, d.get("remarks")),
+        "paid": lambda ctx, i, d: bills.mark_paid(ctx, i, d),
+    }
+
+    @app.post(PREFIX + "/bills/{bill_id}/{action}")
+    def labour_bill_action(bill_id: str, action: str, request: Request, data: dict = Body(default={})):
+        act = bill_actions.get(action)
+        if not act:
+            raise NotFound("Unknown action")
+        return write(request, lambda ctx: act(ctx, bill_id, data))
+
+    @app.post(PREFIX + "/bills/{bill_id}/sheets/upload")
+    async def labour_bill_sheet_upload(bill_id: str, request: Request, file: UploadFile = File(...), title: str = ""):
+        blob = await file.read(bills.MAX_SHEET + 1)
+        return write(request, lambda ctx: bills.add_sheet(ctx, bill_id, title, file.filename or "", blob))
+
+    @app.get(PREFIX + "/bill-sheets/{sheet_id}/file")
+    def labour_bill_sheet_file(sheet_id: str, request: Request):
+        blob, name = read(request, lambda ctx: bills.sheet_file(ctx, sheet_id))
+        safe = "".join(ch if ch.isalnum() or ch in "._- " else "_" for ch in name) or "sheet"
+        return Response(content=blob, media_type="application/octet-stream", headers={"Content-Disposition": 'attachment; filename="%s"' % safe, "Cache-Control": "no-store"})
+
+    @app.get(PREFIX + "/bills/{bill_id}/pdf")
+    def labour_bill_pdf(bill_id: str, request: Request, download: int = 0):
+        blob, name = read(request, lambda ctx: pdf.bill_pdf(ctx, bill_id))
+        return Response(content=blob, media_type="application/pdf", headers={
+            "Content-Disposition": '%s; filename="%s.pdf"' % ("attachment" if download else "inline", name), "Cache-Control": "no-store"})
+
+    @app.post(PREFIX + "/sd-releases")
+    def labour_sd_release_request(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: bills.request_release(ctx, data))
+
+    @app.post(PREFIX + "/sd-releases/{release_id}/{action}")
+    def labour_sd_release_action(release_id: str, action: str, request: Request, data: dict = Body(default={})):
+        if action not in ("approve", "reject", "paid"):
+            raise NotFound("Unknown action")
+        if action == "paid":
+            return write(request, lambda ctx: bills.mark_release_paid(ctx, release_id, data))
+        return write(request, lambda ctx: bills.decide_release(ctx, release_id, action == "approve", data.get("remarks")))
+
+    # ------------------------------------------------------------------ home screen
+    @app.get(PREFIX + "/home")
+    def labour_home(request: Request):
+        return read(request, home.summary)
+
+    # ------------------------------------------------------------------ payables queue and the Tally import
+    XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    @app.get(PREFIX + "/payables")
+    def labour_payables(request: Request):
+        return read(request, tally.queue)
+
+    @app.get(PREFIX + "/payables/export")
+    def labour_payables_export(request: Request):
+        blob, name = read(request, tally.queue_xlsx)
+        return Response(content=blob, media_type=XLSX, headers={"Content-Disposition": 'attachment; filename="%s.xlsx"' % name, "Cache-Control": "no-store"})
+
+    @app.get(PREFIX + "/tally/template")
+    def labour_tally_template(request: Request):
+        blob, name = read(request, tally.template_xlsx)
+        return Response(content=blob, media_type=XLSX, headers={"Content-Disposition": 'attachment; filename="%s.xlsx"' % name, "Cache-Control": "no-store"})
+
+    @app.get(PREFIX + "/tally")
+    def labour_tally(request: Request):
+        return read(request, tally.overview)
+
+    @app.post(PREFIX + "/tally/preview")
+    async def labour_tally_preview(request: Request, file: UploadFile = File(...)):
+        blob = await file.read(tally.MAX_FILE + 1)
+        # not `read`: the application remembers the answers of reads per address, and every file has the same address
+        return write(request, lambda ctx: tally.preview(ctx, file.filename or "", blob))
+
+    @app.post(PREFIX + "/tally/import")
+    async def labour_tally_import(request: Request, file: UploadFile = File(...)):
+        blob = await file.read(tally.MAX_FILE + 1)
+        return write(request, lambda ctx: tally.confirm(ctx, file.filename or "", blob))
+
+    @app.post(PREFIX + "/tally/manual")
+    def labour_tally_manual(request: Request, data: dict = Body(...)):
+        return write(request, lambda ctx: tally.manual(ctx, data))
+
+    @app.post(PREFIX + "/tally/payments/{payment_id}/{action}")
+    def labour_tally_payment(payment_id: str, action: str, request: Request, data: dict = Body(default={})):
+        if action == "resolve":
+            return write(request, lambda ctx: tally.resolve(ctx, payment_id, data))
+        if action == "not-labour":
+            return write(request, lambda ctx: tally.not_labour(ctx, payment_id, data.get("remarks")))
+        if action == "reopen":
+            return write(request, lambda ctx: tally.reopen(ctx, payment_id))
+        raise NotFound("Unknown action")
+
+    @app.post(PREFIX + "/tally/allocations/{allocation_id}/reverse")
+    def labour_tally_reverse(allocation_id: str, request: Request, data: dict = Body(default={})):
+        return write(request, lambda ctx: tally.reverse(ctx, allocation_id, data.get("remarks")))
+
+    @app.post(PREFIX + "/tally/imports/{import_id}/rollback")
+    def labour_tally_rollback(import_id: str, request: Request, data: dict = Body(default={})):
+        return write(request, lambda ctx: tally.rollback(ctx, import_id, data.get("remarks")))
+
     # ------------------------------------------------------------------ timed notices (called by a scheduler, not by a person)
     def labour_cron(job: str, request: Request):
         """Answers only to a caller that sends the scheduler's secret (CRON_SECRET, which Vercel sends by itself, or
@@ -288,7 +510,9 @@ def register(app: FastAPI, app_read, app_write) -> None:
         conn = db.connect()
         try:
             with db.tx(conn):
-                return reminders.run(conn, job)
+                out = reminders.run(conn, job)
+            out["whatsapp_sent"] = sum(whatsapp.send(phone, text) for phone, text in out.pop("messages", []))
+            return out
         finally:
             conn.close()
 
