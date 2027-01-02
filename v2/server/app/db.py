@@ -161,6 +161,11 @@ CREATE TABLE IF NOT EXISTS indent_bills (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS ix_indent_bills ON indent_bills(indent_id);
+CREATE TABLE IF NOT EXISTS po_indents (
+  po_id TEXT NOT NULL REFERENCES pos(id) ON DELETE CASCADE, indent_id TEXT NOT NULL REFERENCES indents(id),
+  PRIMARY KEY (po_id, indent_id)
+);
+CREATE INDEX IF NOT EXISTS ix_po_indents ON po_indents(indent_id);
 CREATE TABLE IF NOT EXISTS timeline (
   id INTEGER PRIMARY KEY AUTOINCREMENT, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL,
   at TEXT NOT NULL DEFAULT (datetime('now')), actor_id TEXT, action TEXT NOT NULL, remarks TEXT

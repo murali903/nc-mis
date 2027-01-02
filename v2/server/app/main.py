@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import accounts, admin, billread, bills, pdfdocs, core, db, indents, insights, pos, receipts, storage, views
+from . import accounts, admin, billread, bills, pdfdocs, core, db, indents, insights, mailer, pos, receipts, storage, views
 from .core import Ctx, Forbidden, NotFound
 from .domain import model
 from .domain.model import RuleError
@@ -476,6 +476,8 @@ PO_ACTIONS = {
     "cancel": lambda c, i, d: pos.cancel(c, i, remarks(d)),
     "close": lambda c, i, d: pos.close(c, i, remarks(d)),
     "link-indent": lambda c, i, d: pos.link_indent(c, i, d.get("indent_id") or ""),
+    "email": lambda c, i, d: mailer.email_po(c, i, d),
+    "sent": lambda c, i, d: pos.sent_to_vendor(c, i, d.get("channel") or "", d.get("to") or ""),
 }
 
 

@@ -30,6 +30,18 @@ def can_see_indent(ctx: Ctx, i: dict, below=None) -> bool:
     return visibility.reason_can_see(ctx.me, ref(i), ctx.members, below) is not None
 
 
+def po_indents(ctx: Ctx, p: dict) -> list:
+    """The indents an order serves, the main one first. The extra ones are read once per request."""
+    if not p["indent_id"]:
+        return []
+    def load():
+        out: dict = {}
+        for r in db.rows(ctx.conn, "SELECT x.po_id, x.indent_id FROM po_indents x JOIN pos p ON p.id=x.po_id WHERE p.company_id=? ORDER BY x.indent_id", (ctx.company_id,)):
+            out.setdefault(r["po_id"], []).append(r["indent_id"])
+        return out
+    return [p["indent_id"]] + [i for i in _memo(ctx, "po_indents", load).get(p["id"], []) if i != p["indent_id"]]
+
+
 def can_see_po(ctx: Ctx, p: dict, below=None) -> bool:
     me = ctx.me
     if p["company_id"] != me.company_id:
@@ -43,8 +55,11 @@ def can_see_po(ctx: Ctx, p: dict, below=None) -> bool:
         return True
     if p["indent_id"]:
         m = _memo(ctx, "indent_rows", lambda: {x["id"]: x for x in db.rows(ctx.conn, "SELECT * FROM indents WHERE company_id=?", (me.company_id,))})
-        i = m.get(p["indent_id"]) or db.row(ctx.conn, "SELECT * FROM indents WHERE id=?", (p["indent_id"],))
-        return bool(i) and can_see_indent(ctx, i, below)
+        for iid in po_indents(ctx, p):
+            i = m.get(iid) or db.row(ctx.conn, "SELECT * FROM indents WHERE id=?", (iid,))
+            if i and can_see_indent(ctx, i, below):
+                return True
+        return False
     below = below if below is not None else everyone_below(me.id, ctx.members)
     return p["site_id"] in me.site_ids or p["created_by"] in below
 
@@ -152,7 +167,8 @@ def _po_states(ctx: Ctx) -> dict:
     m = getattr(ctx, "_po_states", None)
     if m is None:
         m = {}
-        for r in db.rows(ctx.conn, "SELECT indent_id, status FROM pos WHERE company_id=? AND indent_id IS NOT NULL AND status<>'cancelled'", (ctx.company_id,)):
+        for r in db.rows(ctx.conn, "SELECT indent_id, status FROM pos WHERE company_id=? AND indent_id IS NOT NULL AND status<>'cancelled' "
+                                   "UNION ALL SELECT x.indent_id, p.status FROM po_indents x JOIN pos p ON p.id=x.po_id WHERE p.company_id=? AND p.status<>'cancelled'", (ctx.company_id, ctx.company_id)):
             m.setdefault(r["indent_id"], []).append(r["status"])
         ctx._po_states = m
     return m
@@ -188,9 +204,20 @@ def _indent_money(ctx: Ctx) -> dict:
     """indent id -> [value of issued purchase orders, bills without a PO], read once per request."""
     def load():
         out: dict = {}
-        for r in db.rows(ctx.conn, "SELECT indent_id, SUM(total) AS t FROM pos WHERE company_id=? AND indent_id IS NOT NULL "
-                                   "AND status IN ('issued','partially_fulfilled','fulfilled','closed') GROUP BY indent_id", (ctx.company_id,)):
+        placed = "p.status IN ('issued','partially_fulfilled','fulfilled','closed')"
+        for r in db.rows(ctx.conn, "SELECT indent_id, SUM(total) AS t FROM pos p WHERE company_id=? AND indent_id IS NOT NULL AND " + placed +
+                                   " AND id NOT IN (SELECT po_id FROM po_indents) GROUP BY indent_id", (ctx.company_id,)):
             out.setdefault(r["indent_id"], [0, 0])[0] = round(r["t"] or 0, 2)
+        # a combined order: each indent is charged for its own lines
+        shares: dict = {}
+        for r in db.rows(ctx.conn, "SELECT p.indent_id AS main, ii.indent_id AS own, pi.quantity, pi.rate, pi.gst_pct FROM po_items pi "
+                                   "JOIN pos p ON p.id=pi.po_id LEFT JOIN indent_items ii ON ii.id=pi.indent_item_id "
+                                   "WHERE p.company_id=? AND p.id IN (SELECT po_id FROM po_indents) AND " + placed, (ctx.company_id,)):
+            iid = r["own"] or r["main"]
+            shares[iid] = shares.get(iid, Decimal(0)) + po_svc.line_total(r)
+        for iid, t in shares.items():
+            row = out.setdefault(iid, [0, 0])
+            row[0] = round(row[0] + float(t), 2)
         for r in db.rows(ctx.conn, "SELECT b.indent_id, SUM(b.amount) AS t FROM indent_bills b LEFT JOIN local_purchases l ON l.id=b.lp_id "
                                    "WHERE b.company_id=? AND COALESCE(l.status,'')<>'rejected' GROUP BY b.indent_id", (ctx.company_id,)):
             out.setdefault(r["indent_id"], [0, 0])[1] = round(r["t"] or 0, 2)
@@ -299,8 +326,8 @@ def indent_detail(ctx: Ctx, indent_id: str) -> dict:
         x["in_transit"] = float(num(x["dispatched"]) - num(x["dispatch_received"]))
         its.append(x)
     out["items"] = its
-    out["pos"] = [po_row(ctx, p) for p in db.rows(ctx.conn, "SELECT * FROM pos WHERE indent_id=? ORDER BY created_at", (indent_id,)) if can_see_po(ctx, p)]
-    out["grns"] = [grn_row(ctx, g) for g in db.rows(ctx.conn, "SELECT * FROM grns WHERE indent_id=? ORDER BY received_at DESC", (indent_id,))]
+    out["pos"] = [po_row(ctx, p) for p in db.rows(ctx.conn, "SELECT * FROM pos WHERE " + ind_svc.ON_INDENT + " ORDER BY created_at", (indent_id, indent_id)) if can_see_po(ctx, p)]
+    out["grns"] = [grn_row(ctx, g) for g in db.rows(ctx.conn, "SELECT * FROM grns WHERE indent_id=? OR id IN (SELECT gi.grn_id FROM grn_items gi JOIN indent_items ii ON ii.id=gi.indent_item_id WHERE ii.indent_id=?) ORDER BY received_at DESC", (indent_id, indent_id))]
     out["version"] = i["updated_at"]
     out["documents"] = [d for d in documents(ctx, "indent", indent_id) if not bill_hidden(ctx, d["id"])]
     from . import bills as bill_svc
@@ -325,9 +352,10 @@ def indent_detail(ctx: Ctx, indent_id: str) -> dict:
 def po_row(ctx: Ctx, p: dict) -> dict:
     s = _site(ctx, p["site_id"])
     v = _label(ctx, "vendors", "name", p["vendor_id"])
-    ind = _label(ctx, "indents", "number", p["indent_id"])
+    served = [{"id": i, "number": _label(ctx, "indents", "number", i)} for i in po_indents(ctx, p)]
+    ind = ", ".join(x["number"] or "Draft" for x in served) or None
     show = rates_visible(ctx)
-    return {"id": p["id"], "number": p["number"], "status": p["status"], "indent_id": p["indent_id"], "indent_number": ind,
+    return {"id": p["id"], "number": p["number"], "status": p["status"], "indent_id": p["indent_id"], "indent_number": ind, "indents": served,
             "site": s["name"], "site_code": s["code"], "vendor": v, "vendor_id": p["vendor_id"],
             "total": p["total"] if show else None, "delivery_date": p["delivery_date"], "created_by": p["created_by"],
             "creator": name(ctx, p["created_by"]), "waiting_on": p["waiting_on"], "waiting_on_name": name(ctx, p["waiting_on"]),
@@ -398,9 +426,16 @@ def po_detail(ctx: Ctx, po_id: str) -> dict:
         x["line_total"] = float(po_svc.line_total(x).quantize(Decimal("0.01"))) if show else None
         if not show:
             x["rate"] = x["gst_pct"] = None
-    asked = {r["id"]: r["description"] for r in db.rows(ctx.conn, "SELECT id, description FROM indent_items WHERE indent_id=?", (p["indent_id"],))} if p["indent_id"] else {}
+    asked = {}
+    for served in out["indents"]:
+        for r in db.rows(ctx.conn, "SELECT id, description FROM indent_items WHERE indent_id=?", (served["id"],)):
+            asked[r["id"]] = (r["description"], served)
     for x in its:
-        x["indent_description"] = asked.get(x["indent_item_id"])
+        desc, served = asked.get(x["indent_item_id"], (None, None))
+        x["indent_description"], x["indent_id"] = desc, served["id"] if served else None
+        x["indent_number"] = served["number"] if served else None
+    from . import mailer                              # imported here: mailer reads views through pdfdocs
+    out["email_ready"] = mailer.settings() is not None
     out["items"] = its
     sub = sum((num(x["quantity"]) * num(x["rate"]) for x in db.rows(ctx.conn, "SELECT quantity, rate FROM po_items WHERE po_id=?", (po_id,))), Decimal(0))
     out.update({"remarks": p["remarks"], "terms": json.loads(p["terms"] or "{}"), "quotation_declaration": p["quotation_declaration"],
@@ -670,6 +705,7 @@ def reports(ctx: Ctx, frm: str = "", to: str = "") -> dict:
         if p["total"] is not None:
             po_status[p["status"]] = po_status.get(p["status"], 0) + p["total"]
     ids_with_po = {r["indent_id"] for r in db.rows(conn, "SELECT DISTINCT indent_id FROM pos WHERE company_id=? AND status<>'cancelled' AND indent_id IS NOT NULL", (cid,))}
+    ids_with_po |= {r["indent_id"] for r in db.rows(conn, "SELECT DISTINCT x.indent_id FROM po_indents x JOIN pos p ON p.id=x.po_id WHERE p.company_id=? AND p.status<>'cancelled'", (cid,))}
     ids_sent = {r["indent_id"] for r in db.rows(conn, "SELECT DISTINCT indent_id FROM indent_items WHERE dispatched>0")}
     ids_recv = {r["indent_id"] for r in db.rows(conn, "SELECT DISTINCT indent_id FROM indent_items WHERE received>0")}
     sub = [i for i in inds if i["status"] != "draft"]

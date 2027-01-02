@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
@@ -756,6 +757,107 @@ class Journey(unittest.TestCase):
         self.refused("proc", "POST", "/indents/%s/add-bill" % i["id"], "not available", json={"lp_id": lp["id"]})
         self.call("pm", "POST", "/local/%s/reject" % lp["id"], json={"remarks": "no"})
         self.assertIsNone(self.call("proc", "GET", "/indents/" + i["id"]).json()["amount"])
+
+
+    # -- one purchase order for several indents
+    def combined(self, a, b, qa=10, qb=5, rate=100, who="proc", ok=True):
+        body = {"indent_id": a["id"], "indent_ids": [a["id"], b["id"]], "vendor_id": self.vendor(), "delivery_date": soon(5), "remarks": "Combined",
+                "quotation_declaration": "Rate contract",
+                "items": [{"indent_item_id": x["items"][0]["id"], "quantity": q, "rate": rate, "gst_pct": 18} for x, q in ((a, qa), (b, qb)) if q]}
+        return self.call(who, "POST", "/pos", json=body, ok=ok)
+
+    def test_32_one_po_for_two_indents(self):
+        a = self.approved_indent(items=[{"description": "ZZ Cement", "unit": "bag", "quantity": 10}])
+        b = self.approved_indent(items=[{"description": "ZZ Bricks", "unit": "no", "quantity": 5}])
+        p = self.combined(a, b).json()
+        self.assertEqual([x["number"] for x in p["indents"]], [a["number"], b["number"]])
+        self.assertEqual([x["indent_number"] for x in p["items"]], [a["number"], b["number"]])
+        self.assertEqual(p["value_for_limit"], 1770.0)
+        # both indents show the draft order, and neither can be cancelled under it
+        for x in (a, b):
+            seen = self.call("proc", "GET", "/indents/" + x["id"]).json()
+            self.assertEqual([o["id"] for o in seen["pos"]], [p["id"]])
+            self.assertEqual(seen["stage"], "po_draft")
+        self.refused("pm", "POST", "/indents/%s/cancel" % b["id"], json={"remarks": "no"})
+        p = self.call("proc", "POST", "/pos/%s/issue" % p["id"]).json()
+        for x, value in ((a, 1180.0), (b, 590.0)):       # each indent is charged for its own lines only
+            seen = self.call("proc", "GET", "/indents/" + x["id"]).json()
+            self.assertEqual((seen["status"], seen["po_value"], seen["items"][0]["ordered"]), ("in_procurement", value, seen["items"][0]["quantity"]))
+        g = self.call("store1", "POST", "/receipts", json={"po_id": p["id"], "remarks": "all in", "lines": [{"po_item_id": x["id"], "quantity": x["quantity"]} for x in p["items"]]}).json()
+        for x in (a, b):
+            seen = self.call("proc", "GET", "/indents/" + x["id"]).json()
+            self.assertEqual(seen["status"], "completed", x["number"])
+            self.assertEqual([r["id"] for r in seen["grns"]], [g["id"]])
+        # reversing the receipt reopens both
+        self.call("proc", "POST", "/receipts/%s/reverse" % g["id"], json={"remarks": "wrong entry"})
+        for x in (a, b):
+            self.assertEqual(self.call("proc", "GET", "/indents/" + x["id"]).json()["status"], "in_procurement")
+
+    def test_33_combined_po_rules(self):
+        a = self.approved_indent(items=[{"description": "ZZ Paint", "unit": "ltr", "quantity": 10}])
+        b = self.approved_indent(items=[{"description": "ZZ Putty", "unit": "kg", "quantity": 50}])
+        far = self.approved_indent(who="site2", site="KPH", items=[{"description": "ZZ Wire", "unit": "m", "quantity": 5}])
+        self.assertIn("same site", self.combined(a, far, ok=False).json()["detail"])
+        waiting = self.indent(items=[{"description": "ZZ Nails", "unit": "kg", "quantity": 5}])
+        self.assertIn("approved indent", self.combined(a, waiting, ok=False).json()["detail"])
+        # an indent with no line ticked is left off the order
+        p = self.combined(a, b, qb=0).json()
+        self.assertEqual([x["id"] for x in p["indents"]], [a["id"]])
+        # it can be added to the saved draft later
+        body = {"indent_id": a["id"], "indent_ids": [a["id"], b["id"]], "vendor_id": self.vendor(), "delivery_date": soon(5), "remarks": "Combined", "quotation_declaration": "x",
+                "items": [{"indent_item_id": x["items"][0]["id"], "quantity": 5, "rate": 100} for x in (a, b)]}
+        p = self.call("proc", "PUT", "/pos/" + p["id"], json=body).json()
+        self.assertEqual(len(p["indents"]), 2)
+        # the limit counts every live order on either indent
+        self.call("proc", "POST", "/pos/%s/issue" % p["id"])
+        single = self.po("proc", b, qty=1, rate=100)
+        self.assertEqual(single["value_for_limit"], round(118 + p["total"], 2))
+
+    # -- sending the order to the vendor
+    def test_34_send_po_to_vendor(self):
+        i = self.approved_indent(items=[{"description": "ZZ Glass", "unit": "no", "quantity": 5}])
+        p = self.po("proc", i, qty=5, rate=100)
+        url = "/pos/%s/sent" % p["id"]
+        self.refused("proc", "POST", url, "issued", json={"channel": "email", "to": "a@b.in"})
+        self.call("proc", "POST", "/pos/%s/issue" % p["id"])
+        self.refused("proc", "POST", url, "email", json={"channel": "email", "to": "nobody"})
+        self.refused("proc", "POST", url, "mobile", json={"channel": "whatsapp", "to": "12345"})
+        self.refused("proc", "POST", url, json={"channel": "pigeon", "to": "a@b.in"})
+        self.refused("store1", "POST", url, json={"channel": "email", "to": "a@b.in"})
+        self.call("proc", "POST", url, json={"channel": "email", "to": "vendor@example.com"})
+        d = self.call("proc", "POST", url, json={"channel": "whatsapp", "to": "98480 00000"}).json()
+        said = [(t["action"], t["remarks"]) for t in d["timeline"]]
+        self.assertIn(("Opened email to send to the vendor", "To vendor@example.com"), said)
+        self.assertIn(("Opened WhatsApp to send to the vendor", "To 9848000000"), said)
+
+    def test_35_email_po_with_pdf(self):
+        i = self.approved_indent(items=[{"description": "ZZ Door", "unit": "no", "quantity": 5}])
+        p = self.po("proc", i, qty=5, rate=100)
+        self.call("proc", "POST", "/pos/%s/issue" % p["id"])
+        url, send = "/pos/%s/email" % p["id"], {"to": "vendor@example.com", "message": "Please supply"}
+        off = {"MIS_SMTP_USER": "", "MIS_SMTP_PASSWORD": ""}
+        with mock.patch.dict(os.environ, off):
+            self.assertFalse(self.call("proc", "GET", "/pos/" + p["id"]).json()["email_ready"])
+            self.refused("proc", "POST", url, "not set up", json=send)
+        on = {"MIS_SMTP_USER": "po@example.com", "MIS_SMTP_PASSWORD": "abcd efgh"}
+        with mock.patch.dict(os.environ, on), mock.patch("app.mailer.smtplib.SMTP_SSL") as smtp:
+            server = smtp.return_value.__enter__.return_value
+            self.refused("proc", "POST", url, "valid email", json={**send, "to": "a@b.in, c@d.in"})
+            self.refused("store1", "POST", url, json=send)
+            server.send_message.assert_not_called()
+            d = self.call("proc", "POST", url, json=send).json()
+            self.assertTrue(d["email_ready"])
+            server.login.assert_called_with("po@example.com", "abcdefgh")
+            sent = server.send_message.call_args[0][0]
+            self.assertEqual(sent["To"], "vendor@example.com")
+            pdf = next(sent.iter_attachments())
+            self.assertTrue(pdf.get_content().startswith(b"%PDF"))
+            self.assertIn(("Emailed to the vendor with the PDF", "To vendor@example.com"), [(t["action"], t["remarks"]) for t in d["timeline"]])
+            # a failed send is reported and not written to the history
+            server.send_message.side_effect = OSError("down")
+            self.refused("proc", "POST", url, "could not be sent", json=send)
+            after = self.call("proc", "GET", "/pos/" + p["id"]).json()
+            self.assertEqual(len(after["timeline"]), len(d["timeline"]))
 
 
 if __name__ == "__main__":

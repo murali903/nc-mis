@@ -108,9 +108,12 @@ def receive(ctx: Ctx, data: dict) -> dict:
         status = "fulfilled" if all(num(i["received"]) >= num(i["quantity"]) for i in its) else ("partially_fulfilled" if got else "issued")
         conn.execute("UPDATE pos SET status=?, updated_at=? WHERE id=?", (status, now(), po_id))
         log(conn, "po", po_id, ctx.id, "Received: GRN %s" % number, remarks)
-    if indent_id:
-        log(conn, "indent", indent_id, ctx.id, "Material received: GRN %s" % number, remarks)
-        indents.check_complete(conn, indent_id, ctx.id, ctx.company_id)
+    # A combined order brings material for several indents: each one that got something is updated and told.
+    got_for = [r["indent_id"] for r in db.rows(conn, "SELECT DISTINCT ii.indent_id FROM grn_items gi JOIN indent_items ii ON ii.id=gi.indent_item_id WHERE gi.grn_id=?", (grn_id,))]
+    served = sorted(set(got_for) | ({indent_id} if indent_id else set()), key=lambda x: x != indent_id)
+    for iid in served:
+        log(conn, "indent", iid, ctx.id, "Material received: GRN %s" % number, remarks)
+        indents.check_complete(conn, iid, ctx.id, ctx.company_id)
     ind_row = db.row(conn, "SELECT * FROM indents WHERE id=?", (indent_id,)) if indent_id else None
     who = _procurement(ctx, [po["created_by"]] if po_id else [ind_row["assigned_to"]] if ind_row else [])
     what = ", ".join("%s %s %s%s" % (format(q.normalize(), "f"), it["unit"], it["description"], "" if c == "good" else " (%s)" % c.replace("_", " ")) for it, q, c, _ in lines)
@@ -119,8 +122,9 @@ def receive(ctx: Ctx, data: dict) -> dict:
         notify(conn, list(who) + top, "GRN %s has damaged or rejected material: %s. Please follow up with the vendor." % (number, what), "#/receipts/" + grn_id, skip=ctx.id)
     else:
         notify(conn, who if po_id else [], "GRN %s recorded at site: %s" % (number, what), "#/receipts/" + grn_id, skip=ctx.id)
-    if ind_row:
-        notify(conn, [ind_row["created_by"]] + json_list(ind_row["involved"]), "Material received on your indent %s (GRN %s): %s" % (ind_row["number"], number, what), "#/receipts/" + grn_id, skip=ctx.id)
+    for iid in served:
+        r = db.row(conn, "SELECT * FROM indents WHERE id=?", (iid,))
+        notify(conn, [r["created_by"]] + json_list(r["involved"]), "Material received on your indent %s (GRN %s): %s" % (r["number"], number, what), "#/receipts/" + grn_id, skip=ctx.id)
     emit(ctx, "grn.recorded", "grn", grn_id, ctx.id, ctx.company_id, number=number, flagged=flagged)
     return db.row(conn, "SELECT * FROM grns WHERE id=?", (grn_id,))
 
@@ -156,11 +160,12 @@ def reverse(ctx: Ctx, grn_id: str, remarks: str) -> dict:
         status = "fulfilled" if all(num(i["received"]) >= num(i["quantity"]) for i in its) else ("partially_fulfilled" if got else "issued")
         conn.execute("UPDATE pos SET status=?, updated_at=? WHERE id=?", (status, now(), g["po_id"]))
         log(conn, "po", g["po_id"], ctx.id, "Receipt %s reversed" % g["number"], clean(remarks))
-    if g["indent_id"]:
-        ind = db.row(conn, "SELECT * FROM indents WHERE id=?", (g["indent_id"],))
+    served = {r["indent_id"] for r in db.rows(conn, "SELECT DISTINCT ii.indent_id FROM grn_items gi JOIN indent_items ii ON ii.id=gi.indent_item_id WHERE gi.grn_id=?", (grn_id,))}
+    for iid in served | ({g["indent_id"]} if g["indent_id"] else set()):
+        ind = db.row(conn, "SELECT * FROM indents WHERE id=?", (iid,))
         if ind["status"] == "completed":
             conn.execute("UPDATE indents SET status='in_procurement', completed_at=NULL, updated_at=? WHERE id=?", (now(), ind["id"]))
-        log(conn, "indent", g["indent_id"], ctx.id, "Receipt %s reversed" % g["number"], clean(remarks))
+        log(conn, "indent", iid, ctx.id, "Receipt %s reversed" % g["number"], clean(remarks))
     notify(conn, [g["received_by"]] + _procurement(ctx), "GRN %s was reversed by %s: %s" % (g["number"], ctx.me.name, clean(remarks)), "#/receipts/" + grn_id, skip=ctx.id)
     emit(ctx, "grn.reversed", "grn", grn_id, ctx.id, ctx.company_id, number=g["number"])
     return db.row(conn, "SELECT * FROM grns WHERE id=?", (grn_id,))

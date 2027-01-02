@@ -1,4 +1,4 @@
-import { pdfButtons, fileActions, h, icon, GET, POST, api, badge, fdate, fdatetime, num, inr, field, select, section, empty, pageHead, kv, listTable, timelineView, fileLink, askRemarks, run, toast, rowsEditor, session, openDoc, authImage } from './lib.js';
+import { pdfButtons, fileActions, h, icon, GET, POST, api, badge, fdate, fdatetime, num, inr, field, select, section, empty, pageHead, kv, listTable, timelineView, fileLink, askRemarks, run, toast, rowsEditor, session, openDoc, authImage, droppedTabs } from './lib.js';
 import { S, can, mySites } from './state.js';
 
 export const stockRoutes = [['/receipts', grnList], ['/receipts/new', pickReceivable], ['/receipts/new/:kind/:id', receiveForm], ['/receipts/:id', grnDetail],
@@ -92,14 +92,14 @@ async function grnDetail({ id }) {
 const LP_STATUS = { pending_approval: ['Pending approval', 'warn'], approved: ['Approved', 'success'], rejected: ['Rejected', 'danger'] };
 const lpBadge = (s) => h('span', { class: 'badge ' + LP_STATUS[s][1] }, LP_STATUS[s][0]);
 
-async function lpList() {
+async function lpList({ query }) {
   const rows = await GET('/local');
   return h('div', null, pageHead('Local purchases', 'Small items bought at site without an indent, recorded afterwards with the bill and approved by the project manager.',
       can('receipt.record') || can('po.close') ? h('a', { class: 'btn primary', href: '#/local/new' }, icon('plus', 16), 'Record a purchase') : null),
-    listTable({ columns: [{ key: 'number', label: 'Number', render: (r) => h('a', { class: 'mono', href: '#/local/' + r.id }, r.number) }, { key: 'bill_date', label: 'Bill date', render: (r) => fdate(r.bill_date) }, { key: 'vendor_name', label: 'Shop' }, { key: 'site', label: 'Site' },
+    droppedTabs({ route: '/local', query, rows, isDropped: (r) => r.status === 'rejected', label: 'Rejected', table: (shown, dropped) => listTable({ columns: [{ key: 'number', label: 'Number', render: (r) => h('a', { class: 'mono', href: '#/local/' + r.id }, r.number) }, { key: 'bill_date', label: 'Bill date', render: (r) => fdate(r.bill_date) }, { key: 'vendor_name', label: 'Shop' }, { key: 'site', label: 'Site' },
       { key: 'total', label: 'Bill', cls: 'num', render: (r) => inr(r.total) }, { key: 'status', label: 'Status', render: (r) => lpBadge(r.status) }, { key: 'waiting_on_name', label: 'Waiting on', render: (r) => r.waiting_on_name || '' }, { key: 'recorded_by', label: 'Recorded by' }],
-    rows, searchKeys: ['vendor_name', 'site', 'recorded_by', 'bill_no'], csvName: 'local-purchases', dateKey: (r) => r.bill_date || r.created_at, dateLabel: 'Bill date in', onRow: (r) => { location.hash = '#/local/' + r.id; }, emptyMsg: 'No local purchases yet',
-    filters: [{ key: 'status', label: 'All statuses', options: Object.entries(LP_STATUS).map(([k, v]) => [k, v[0]]) }] }));
+    rows: shown, searchKeys: ['vendor_name', 'site', 'recorded_by', 'bill_no'], csvName: 'local-purchases', dateKey: (r) => r.bill_date || r.created_at, dateLabel: 'Bill date in', onRow: (r) => { location.hash = '#/local/' + r.id; }, emptyMsg: dropped ? 'Nothing has been rejected' : 'No local purchases yet',
+    filters: dropped ? [] : [{ key: 'status', label: 'All statuses', options: Object.entries(LP_STATUS).filter(([k]) => k !== 'rejected').map(([k, v]) => [k, v[0]]) }] }) }));
 }
 
 // The photo reader (PaddleOCR, our own small copy under /vendor, about 18 MB) loads only when a photo is attached.
